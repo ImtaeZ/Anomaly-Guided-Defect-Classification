@@ -1,0 +1,37 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Pytest / coverage
+.pytest_cache/
+.coverage
+
+# Datasets & large model weights (keep baselines & lightweight configs)
+data/mvtec/
+data/custom_pill/
+results/
+saved_models/**/*.faiss
+saved_models/**/*.pth
+saved_models/**/*.pt
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.next/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store

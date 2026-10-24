@@ -1,0 +1,115 @@
+import numpy as np
+import pytest
+
+from agdc.core import features
+
+
+def test_calling_without_setting_index():
+    query = np.arange(3 * 6, dtype=np.float32).reshape(3, 6)
+    index = 2 * query
+
+    nn_search = features.FaissNN()
+
+    distances_before_set_index, nn_indices_before_set_index = nn_search.run(
+        2, query, index
+    )
+    nn_search.fit(index)
+    distances_after_set_index, nn_indices_after_set_index = nn_search.run(2, query)
+
+    assert np.all(distances_before_set_index == distances_after_set_index)
+    assert np.all(nn_indices_before_set_index == nn_indices_after_set_index)
+
+
+def test_approximate_faiss():
+    query = np.ones([768, 128], dtype=np.float32)
+    index = 2 * query
+
+    nn_search = features.ApproximateFaissNN()
+
+    distances_before_set_index, nn_indices_before_set_index = nn_search.run(
+        2, query, index
+    )
+    nn_search.fit(index)
+    distances_after_set_index, nn_indices_after_set_index = nn_search.run(2, query)
+
+    assert np.all(distances_before_set_index == distances_after_set_index)
+    assert np.all(nn_indices_before_set_index == nn_indices_after_set_index)
+
+
+def test_search_without_index_raises_exception():
+    feat = np.arange(3 * 6, dtype=np.float32).reshape(3, 6)
+    nn_search = features.FaissNN(on_gpu=False, num_workers=4)
+    with pytest.raises(AttributeError):
+        nn_search.run(2, feat)
+    assert nn_search.run(2, feat, feat) is not None
+
+
+def test_read_write_index(tmp_path):
+    index_filename = str(tmp_path / "index")
+    nn_model = features.FaissNN()
+    feat = np.arange(3 * 6, dtype=np.float32).reshape(3, 6)
+    nn_model.fit(feat)
+    nn_model.save(index_filename)
+
+    loaded_nn_model = features.FaissNN()
+    loaded_nn_model.load(index_filename)
+
+    query_features = np.arange(10 * 6, dtype=np.float32).reshape(10, 6)
+    assert loaded_nn_model.run(2, query_features) is not None
+    assert np.all(
+        loaded_nn_model.run(2, query_features)[0] == nn_model.run(2, query_features)[0]
+    )
+    assert np.all(
+        loaded_nn_model.run(2, query_features)[1] == nn_model.run(2, query_features)[1]
+    )
+
+
+def test_average_merger_shape():
+    input_features = []
+    input_features.append(np.arange(2 * 3 * 4 * 5).reshape([2, 3, 4, 5]))
+    input_features.append(2 * np.arange(2 * 3 * 4 * 5).reshape([2, 4, 3, 5]))
+
+    merger = features.AverageMerger()
+    output_features = merger.merge([input_features[0]])
+    assert np.all(output_features.shape == (2, 3))
+
+    merger = features.AverageMerger()
+    output_features = merger.merge(input_features)
+    assert np.all(output_features.shape == (2, 7))
+
+
+def test_average_merger_output():
+    input_features = [np.ones([2, 3, 4, 5])]
+
+    merger = features.AverageMerger()
+    output_features = merger.merge(input_features)
+    assert np.all(output_features == 1.0)
+
+
+def test_concat_merger_shape():
+    input_features = []
+    input_features.append(np.arange(2 * 3 * 4 * 5).reshape([2, 3, 4, 5]))
+    input_features.append(2 * np.arange(2 * 3 * 4 * 5).reshape([2, 4, 3, 5]))
+
+    merger = features.ConcatMerger()
+    output_features = merger.merge([input_features[0]])
+    assert np.all(output_features.shape == (2, 3 * 4 * 5))
+
+    merger = features.ConcatMerger()
+    output_features = merger.merge(input_features)
+    assert np.all(output_features.shape == (2, 3 * 4 * 5 + 4 * 3 * 5))
+
+
+def test_concat_merger_output():
+    input_features = []
+    input_features.append(np.ones([2, 3, 4, 5]))
+    input_features.append(2 * np.ones([2, 3, 4, 5]))
+
+    merger = features.ConcatMerger()
+    output_features = merger.merge([input_features[0]])
+    assert np.all(output_features == 1.0)
+
+    merger = features.ConcatMerger()
+    output_features = merger.merge(input_features)
+    assert np.all(output_features[:, : 3 * 4 * 5] == 1.0)
+    assert np.all(output_features[:, 3 * 4 * 5 :] == 2.0)
