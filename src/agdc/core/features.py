@@ -1,4 +1,5 @@
 import copy
+import math
 import os
 import pickle
 from typing import List
@@ -9,6 +10,56 @@ import numpy as np
 import scipy.ndimage as ndimage
 import torch
 import torch.nn.functional as F
+
+
+def reshape_to_spatial_4d(tensor: torch.Tensor) -> torch.Tensor:
+    """Converts backbone intermediate outputs into standard 4D spatial tensors [B, C, H, W].
+
+    Supports:
+    - Standard CNN 4D feature maps: [B, C, H, W] -> unchanged
+    - Channel-last 4D feature maps (e.g., Swin Transformer): [B, H, W, C] -> [B, C, H, W]
+    - Vision Transformer 3D token sequences (e.g., ViT, DeiT, DINOv2 with CLS/register tokens):
+      [B, N_tokens, C] -> strips prefix tokens and reshapes to [B, C, H_p, W_p]
+    """
+    if isinstance(tensor, (tuple, list)):
+        tensor = tensor[0]
+
+    if tensor.ndim == 4:
+        # Detect channel-last [B, H, W, C] layout (used by Swin blocks where H == W and C != H)
+        b, d1, d2, d3 = tensor.shape
+        if d1 == d2 and d3 != d1:
+            return tensor.permute(0, 3, 1, 2).contiguous()
+        return tensor
+
+    if tensor.ndim == 3:
+        b, n_tokens, c = tensor.shape
+        grid_size = int(math.isqrt(n_tokens))
+        n_spatial = grid_size * grid_size
+        n_prefix = n_tokens - n_spatial
+        if grid_size == 0 or n_prefix < 0:
+            raise ValueError(
+                f"Cannot reshape 3D token tensor of shape {tuple(tensor.shape)} into a 2D spatial grid."
+            )
+        patch_tokens = tensor[:, n_prefix:, :]
+        return patch_tokens.permute(0, 2, 1).contiguous().reshape(b, c, grid_size, grid_size)
+
+    raise ValueError(
+        f"Unsupported feature tensor dimensionality {tensor.ndim} with shape {tuple(tensor.shape)}."
+    )
+
+
+def _resolve_submodule(backbone: torch.nn.Module, layer_path: str) -> torch.nn.Module:
+    """Resolves a dot-separated layer path (e.g. 'layer2', 'blocks.7', 'features.denseblock2') on a backbone."""
+    if hasattr(backbone, "get_submodule"):
+        return backbone.get_submodule(layer_path)
+
+    current = backbone
+    for part in layer_path.split("."):
+        if part.isnumeric():
+            current = current[int(part)]
+        else:
+            current = getattr(current, part)
+    return current
 
 
 class FaissNN(object):
@@ -28,8 +79,6 @@ class FaissNN(object):
 
     def _index_to_gpu(self, index):
         if self.on_gpu:
-            # For the non-gpu faiss python package, there is no GpuClonerOptions
-            # so we can not make a default in the function header.
             return faiss.index_cpu_to_gpu(
                 faiss.StandardGpuResources(), 0, index, self._gpu_cloner_options()
             )
@@ -208,17 +257,19 @@ class RescaleSegmentor:
 
 
 class NetworkFeatureAggregator(torch.nn.Module):
-    """Efficient extraction of network features."""
+    """Efficient extraction of network features across CNNs and Vision Transformers."""
 
     def __init__(self, backbone, layers_to_extract_from, device):
         super(NetworkFeatureAggregator, self).__init__()
         """Extraction of network features.
 
         Runs a network only to the last layer of the list of layers where
-        network features should be extracted from.
+        network features should be extracted from, automatically converting
+        3D token sequences (ViT/DINOv2) or channel-last tensors (Swin) into
+        standard 4D [B, C, H, W] spatial feature maps.
 
         Args:
-            backbone: torchvision.model
+            backbone: torch.nn.Module (CNN or Vision Transformer)
             layers_to_extract_from: [list of str]
         """
         self.layers_to_extract_from = layers_to_extract_from
@@ -228,22 +279,14 @@ class NetworkFeatureAggregator(torch.nn.Module):
             self.backbone.hook_handles = []
         for handle in self.backbone.hook_handles:
             handle.remove()
+        self.backbone.hook_handles = []
         self.outputs = {}
 
         for extract_layer in layers_to_extract_from:
             forward_hook = ForwardHook(
                 self.outputs, extract_layer, layers_to_extract_from[-1]
             )
-            if "." in extract_layer:
-                extract_block, extract_idx = extract_layer.split(".")
-                network_layer = backbone.__dict__["_modules"][extract_block]
-                if extract_idx.isnumeric():
-                    extract_idx = int(extract_idx)
-                    network_layer = network_layer[extract_idx]
-                else:
-                    network_layer = network_layer.__dict__["_modules"][extract_idx]
-            else:
-                network_layer = backbone.__dict__["_modules"][extract_layer]
+            network_layer = _resolve_submodule(backbone, extract_layer)
 
             if isinstance(network_layer, torch.nn.Sequential):
                 self.backbone.hook_handles.append(
@@ -267,7 +310,7 @@ class NetworkFeatureAggregator(torch.nn.Module):
         return self.outputs
 
     def feature_dimensions(self, input_shape):
-        """Computes the feature dimensions for all layers given input_shape."""
+        """Computes the feature channel dimensions for all layers given input_shape."""
         _input = torch.ones([1] + list(input_shape)).to(self.device)
         _output = self(_input)
         return [_output[layer].shape[1] for layer in self.layers_to_extract_from]
@@ -282,7 +325,7 @@ class ForwardHook:
         )
 
     def __call__(self, module, input, output):
-        self.hook_dict[self.layer_name] = output
+        self.hook_dict[self.layer_name] = reshape_to_spatial_4d(output)
         if self.raise_exception_to_break:
             raise LastLayerToExtractReachedException()
         return None

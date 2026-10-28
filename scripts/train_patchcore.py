@@ -264,8 +264,18 @@ def patch_core(
             idx = int(layer.split(".")[0])
             layer = ".".join(layer.split(".")[1:])
             layers_to_extract_from_coll[idx].append(layer)
+        for idx, b_name in enumerate(backbone_names):
+            if not layers_to_extract_from_coll[idx]:
+                clean_name = b_name.split(".seed-")[0]
+                layers_to_extract_from_coll[idx] = backbones.get_default_layers(clean_name)
     else:
-        layers_to_extract_from_coll = [layers_to_extract_from]
+        if layers_to_extract_from:
+            layers_to_extract_from_coll = [list(layers_to_extract_from)]
+        elif backbone_names:
+            clean_name = backbone_names[0].split(".seed-")[0]
+            layers_to_extract_from_coll = [backbones.get_default_layers(clean_name)]
+        else:
+            layers_to_extract_from_coll = [[]]
 
     def get_patchcore(input_shape, sampler, device):
         loaded_patchcores = []
