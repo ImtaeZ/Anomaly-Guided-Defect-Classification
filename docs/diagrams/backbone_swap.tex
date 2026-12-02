@@ -1,0 +1,77 @@
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage{amsmath}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+
+\begin{document}
+\begin{tikzpicture}[
+    font=\sffamily\footnotesize,
+    >=Stealth,
+    block/.style={
+        rectangle, draw=black, line width=0.65pt, rounded corners=1.5pt,
+        fill=black!3, align=center, minimum height=10mm, inner xsep=5pt, inner ysep=3pt, text=black
+    },
+    io/.style={
+        rectangle, draw=black, line width=0.65pt, rounded corners=1.5pt,
+        fill=white, align=center, minimum height=10mm, inner xsep=5pt, inner ysep=3pt, text=black
+    },
+    adapter/.style={
+        rectangle, draw=black, line width=0.9pt, rounded corners=1.5pt,
+        fill=black!10, align=center, minimum height=10mm, inner xsep=5pt, inner ysep=3pt, text=black
+    },
+    summary/.style={
+        rectangle, draw=black, line width=0.65pt, rounded corners=1.5pt,
+        fill=white, align=center, minimum height=10mm, inner xsep=5pt, inner ysep=3pt, text=black
+    },
+    arrow/.style={->, line width=0.65pt, draw=black},
+    dim/.style={font=\sffamily\scriptsize, text=black},
+    group/.style={rectangle, draw=black, line width=0.6pt, densely dashed, rounded corners=2pt, inner sep=6pt}
+]
+
+% Left input
+\node[io] (in) {Input Image\\[-1pt]{\scriptsize $3{\times}224{\times}224$}};
+
+% Three Transformer backbones (middle column)
+\node[block, right=10mm of in, minimum width=28mm] (vit) {ViT-Base/16\\[-1pt]{\scriptsize Blocks 7 \& 11}};
+\node[block, above=6mm of vit, minimum width=28mm] (dino) {DINOv2 ViT-S/14\\[-1pt]{\scriptsize Blocks 7 \& 11 (dyn. pos.)}};
+\node[block, below=6mm of vit, minimum width=28mm] (swin) {Swin-Base\\[-1pt]{\scriptsize Stages 1 \& 2}};
+
+% Compatibility Adapter column
+\node[adapter, right=27mm of dino, minimum width=30mm] (ad_dino) {Drop 1 \texttt{[CLS]}\\ Resh.\ $16{\times}16$};
+\node[adapter, right=27mm of vit, minimum width=30mm] (ad_vit) {Drop 1 \texttt{[CLS]}\\ Resh.\ $14{\times}14$};
+\node[adapter, right=27mm of swin, minimum width=30mm] (ad_swin) {Permute Axes\\[-1pt]{\scriptsize NHWC $\to$ NCHW}};
+
+\node[group, fit=(ad_dino) (ad_vit) (ad_swin),
+      label={[font=\sffamily\scriptsize\bfseries, text=black]above:Compatibility Adapter}] (ag) {};
+
+% Resulting Patch Grid / Dim / Bank column
+\node[summary, right=25mm of ad_dino, minimum width=34mm] (res_dino) {Grid $16{\times}16$ \;\textbar\; $D{=}384$\\[-1pt]{\scriptsize Bank: $6{,}835{\times}384$}};
+\node[summary, right=25mm of ad_vit, minimum width=34mm] (res_vit) {Grid $14{\times}14$ \;\textbar\; $D{=}768$\\[-1pt]{\scriptsize Bank: $5{,}233{\times}768$}};
+\node[summary, right=25mm of ad_swin, minimum width=34mm] (res_swin) {Grid $28{\times}28$ \;\textbar\; $D{=}512$\\[-1pt]{\scriptsize Bank: $20{,}932{\times}512$}};
+
+% Shared downstream PatchCore tail
+\node[block, right=11mm of res_vit, minimum height=28mm, minimum width=24mm] (tail) {Same PatchCore\\Tail (Fig.\ 1)\\[2pt]{\scriptsize Unfold $\to$ FAISS}\\{\scriptsize $\to$ Score + Map}\\{\scriptsize ($224{\times}224$)}};
+
+% Input -> Backbones
+\coordinate (forkIn) at ($(in.east)+(4.5mm,0)$);
+\draw[arrow] (in.east) -- (forkIn) |- (dino.west);
+\draw[arrow] (forkIn) -- (vit.west);
+\draw[arrow] (forkIn) |- (swin.west);
+
+% Backbones -> Adapter (Raw incompatible shapes)
+\draw[arrow] (dino) -- node[above, yshift=1pt, dim]{$257{\times}384$ (3D)} (ad_dino);
+\draw[arrow] (vit) -- node[above, yshift=1pt, dim]{$197{\times}768$ (3D)} (ad_vit);
+\draw[arrow] (swin) -- node[above, yshift=1pt, dim]{$28{\times}28{\times}256$} node[below, yshift=-1pt, dim]{$14{\times}14{\times}512$} (ad_swin);
+
+% Adapter -> Summary (Standard 4D NCHW shapes)
+\draw[arrow] (ad_dino) -- node[above, yshift=1pt, dim]{$384{\times}16{\times}16$} (res_dino);
+\draw[arrow] (ad_vit) -- node[above, yshift=1pt, dim]{$768{\times}14{\times}14$} (res_vit);
+\draw[arrow] (ad_swin) -- node[above, yshift=1pt, dim]{$256{\times}28{\times}28$} node[below, yshift=-1pt, dim]{$512{\times}14{\times}14$} (res_swin);
+
+% Summary -> Shared Tail
+\coordinate (mergeOut) at ($(res_vit.east)+(5.5mm,0)$);
+\draw[arrow] (res_dino.east) -| (mergeOut) -- (tail.west);
+\draw[arrow] (res_vit.east) -- (tail.west);
+\draw[arrow] (res_swin.east) -| (mergeOut) -- (tail.west);
+
+\end{tikzpicture}
+\end{document}

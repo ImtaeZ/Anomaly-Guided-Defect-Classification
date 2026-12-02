@@ -1,0 +1,83 @@
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage{amsmath}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+
+\begin{document}
+\begin{tikzpicture}[
+    font=\sffamily\footnotesize,
+    >=Stealth,
+    block/.style={
+        rectangle, draw=black, line width=0.65pt, rounded corners=1.5pt,
+        fill=black!3, align=center, minimum height=9.5mm, inner xsep=5pt, inner ysep=3.5pt, text=black
+    },
+    io/.style={
+        rectangle, draw=black, line width=0.65pt, rounded corners=1.5pt,
+        fill=white, align=center, minimum height=9.5mm, inner xsep=5pt, inner ysep=3.5pt, text=black
+    },
+    gridbox/.style={
+        rectangle, draw=black, line width=0.9pt, rounded corners=1.5pt,
+        fill=black!10, align=center, minimum height=9.5mm, inner xsep=5pt, inner ysep=3.5pt, text=black
+    },
+    planned/.style={
+        rectangle, draw=black, line width=0.65pt, densely dashed, rounded corners=1.5pt,
+        fill=white, align=center, minimum height=8.5mm, inner xsep=5pt, inner ysep=3pt, text=black
+    },
+    arrow/.style={->, line width=0.65pt, draw=black},
+    darrow/.style={->, line width=0.65pt, densely dashed, draw=black},
+    dim/.style={font=\sffamily\scriptsize, text=black},
+    group/.style={rectangle, draw=black, line width=0.55pt, rounded corners=2pt, inner sep=7pt},
+    pgroup/.style={rectangle, draw=black, line width=0.55pt, densely dashed, rounded corners=2pt, inner sep=6.5pt}
+]
+
+% Row 1: Backbone -> Patch vectors (per image, B=1)
+\node[io] (img) {Input Image\\[-1pt]{\scriptsize $3{\times}224{\times}224$}};
+\node[block, right=11mm of img] (bb) {WideResNet-50 (Frozen)\\[-1pt]{\scriptsize L2: $512{\times}28{\times}28$ \;\textbar\; L3: $1024{\times}14{\times}14$}};
+\node[block, right=10mm of bb] (patch) {$3{\times}3$ Unfold, Align \& Pool\\[-1pt]{\scriptsize $784$ patches $\times\; 1024$}};
+
+% Row 2: Coreset -> FAISS -> Patch Score Grid -> Final Outputs
+\node[block, below=14mm of bb, xshift=-4mm] (core) {10\% Greedy Coreset\\[-1pt]{\scriptsize $209{,}328 \to 20{,}932{\times}1024$}};
+\node[block, right=8mm of core] (faiss) {FAISS Bank\\[-1pt]{\scriptsize Exact $L_2$ $k$-NN}};
+\node[gridbox, right=11mm of faiss] (pgrid) {Patch Score Grid\\[-1pt]{\scriptsize $28{\times}28$}};
+\node[io, right=12mm of pgrid, yshift=5.5mm, minimum height=7.5mm] (score) {Image Score\\[-1pt]{\scriptsize Max (scalar)}};
+\node[io, right=12mm of pgrid, yshift=-5.5mm, minimum height=7.5mm] (hmap) {Pixel Heatmap\\[-1pt]{\scriptsize $224{\times}224$ (upsampled)}};
+
+% Stage 1 container
+\node[group, fit=(bb) (patch) (core) (faiss) (pgrid) (score) (hmap),
+      label={[font=\sffamily\scriptsize\bfseries, text=black, anchor=south west]north west:Stage 1: Baseline PatchCore Pipeline with WideResNet-50 (1 Image; 267 Train Images)}] (s1) {};
+
+% Row 3: Planned Stages
+\node[planned, below=19mm of core, xshift=4mm] (crop) {Heatmap ROI Crop\\[-1pt]{\scriptsize Defect Bounding Box}};
+\node[planned, right=9mm of crop] (clip) {CLIP Classifier\\[-1pt]{\scriptsize Zero-Shot / Few-Shot}};
+\node[pgroup, fit=(crop) (clip),
+      label={[font=\sffamily\scriptsize\bfseries, text=black, anchor=south west]north west:Stage 2: Defect Classification (Planned)}] (s2) {};
+
+\node[planned, right=15mm of clip] (demo) {Live Camera Inspection\\[-1pt]{\scriptsize Score + Heatmap + Class}};
+\node[pgroup, fit=(demo),
+      label={[font=\sffamily\scriptsize\bfseries, text=black, anchor=south west]north west:Deployment (Planned)}] (s3) {};
+
+% Arrows Stage 1
+\draw[arrow] (img) -- (bb);
+\draw[arrow] (bb) -- (patch);
+
+% Patch -> Coreset (Train) and FAISS (Test)
+\coordinate (branchY) at ($(patch.south)+(0,-6mm)$);
+\draw[arrow] (patch.south) -- (branchY) -| node[pos=0.40, above, yshift=1pt, dim]{Train ($267$ imgs)} (core.north);
+\draw[arrow] (branchY) -| node[pos=0.28, above, yshift=1pt, dim]{Test ($784{\times}1024$)} (faiss.north);
+
+\draw[arrow] (core) -- (faiss);
+\draw[arrow] (faiss) -- node[above, yshift=1pt, dim]{$k$-NN} (pgrid);
+
+% Patch grid -> Image Score & Heatmap
+\coordinate (outSplit) at ($(pgrid.east)+(4.5mm,0)$);
+\draw[arrow] (pgrid.east) -- (outSplit) |- (score.west);
+\draw[arrow] (outSplit) |- (hmap.west);
+
+% Planned arrows
+\coordinate (belowH) at ($(hmap.south)+(0,-6mm)$);
+\draw[darrow] (hmap.south) -- (belowH) -| node[pos=0.22, above, yshift=1pt, dim]{Heatmap} (crop.north);
+\draw[darrow] (crop) -- (clip);
+\draw[darrow] (clip) -- node[above, yshift=1pt, dim]{Class} (demo);
+\draw[darrow] (hmap.east) -- ++(6mm,0) |- node[pos=0.25, right, xshift=1pt, dim]{Score + Map} (demo.east);
+
+\end{tikzpicture}
+\end{document}
