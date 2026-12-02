@@ -1,7 +1,7 @@
 import torch
 import torch.utils.data
 
-from agdc.core import sampler
+from src.core import sampler
 
 
 def _dummy_features(feature_dimension):

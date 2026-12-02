@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from agdc.core import features
+from src.core import features
 
 
 def test_calling_without_setting_index():

@@ -1,112 +1,119 @@
-# Anomaly-Guided Defect Classification (`agdc`)
+# Anomaly-Guided Defect Classification
 
-Research implementation extending **PatchCore** (*Towards Total Recall in Industrial Anomaly Detection*, CVPR 2022) with modern vision backbones (DINOv2, ConvNeXt, MobileNetV3) and anomaly-guided defect classification.
+PatchCore anomaly detection extended to compare the original WideResNet-50 CNN backbone against Vision Transformers (`dinov2`, `vit`, `swin`) on MVTec AD.
 
----
+Given only normal training images, PatchCore builds a FAISS memory bank of patch embeddings and outputs an anomaly score and a pixel-level heatmap for each test image.
 
-## Installation
+## Project Structure
 
-```bash
-pip install -e .
+```text
+Anomaly-Guided-Defect-Classification/
+├── src/
+│   ├── core/
+│   │   ├── backbones.py   # backbone registry + default layers & embed dims
+│   │   ├── hooks.py       # layer hooks + ViT/Swin 4D spatial adapter
+│   │   ├── detector.py    # PatchCore & PatchMaker
+│   │   ├── nn_search.py   # FAISS memory bank & k-NN scorer
+│   │   ├── pooling.py     # feature pooling & heatmap upsampling
+│   │   └── sampler.py     # greedy coreset subsampling
+│   ├── datasets/
+│   │   └── mvtec.py       # MVTec AD dataset loader
+│   ├── evaluation/        # AUROC metrics, device/seed helpers, plots
+│   └── runner.py          # training and evaluation workflow
+├── scripts/
+│   ├── train_patchcore.py     # build memory bank + score test set
+│   └── evaluate_patchcore.py  # score test set using a saved model
+├── tests/                 # offline pytest suite
+├── data/baselines/        # original PatchCore paper CSV results
+└── requirements.txt
 ```
 
-Run unit tests:
+## Setup
+
+Create a Python environment (conda or `venv`), install dependencies, and run the offline tests:
+
 ```bash
-pytest
+# Option 1: conda
+conda create -n agdc python=3.11 -y
+conda activate agdc
+
+# Option 2: venv
+python -m venv .venv
+source .venv/bin/activate
 ```
 
----
+```bash
+pip install -r requirements.txt
+pytest -v
+```
 
-## Dataset Setup (MVTec AD)
+`pytest` uses synthetic images offline and checks all four backbones, the ViT/Swin adapter, save/load, and both scripts.
 
-Place MVTec AD categories (e.g., `pill`) under `data/mvtec/`:
+## Dataset
+
+Download the [MVTec AD](https://www.mvtec.com/company/research/datasets/mvtec-ad) `pill` category (Fisherman's Friend lozenges) and place it under `data/mvtec/`:
+
 ```text
 data/mvtec/
 └── pill/
     ├── train/
-    │   └── good/
+    │   └── good/              # normal images only (used to build memory bank)
     ├── test/
-    │   ├── good/
-    │   ├── color/
-    │   ├── combined/
-    │   ├── contamination/
-    │   ├── crack/
-    │   ├── faulty_imprint/
-    │   ├── pill_type/
-    │   └── scratch/
+    │   ├── good/              # normal test images (label = 0)
+    │   ├── crack/             # defect folders (label = 1, separated by defect type)
+    │   └── scratch/           # ...other defect folders
     └── ground_truth/
+        ├── crack/             # black-and-white pixel masks marking defect locations
+        └── scratch/           # (used only to compute pixel-level AUROC)
 ```
 
----
+## Usage
 
-## Training & Evaluation
+### 1. Train
 
-### 1. Train & Evaluate PatchCore (`scripts/train_patchcore.py`)
-
-If `-le` (`--layers_to_extract_from`) is omitted, default intermediate layers for the chosen backbone are selected automatically.
-
-**Baseline (`wideresnet50`, layers `layer2`, `layer3`):**
-```bash
-python scripts/train_patchcore.py --gpu 0 --seed 0 --save_patchcore_model results \
-  patch_core -b wideresnet50 --pretrain_embed_dimension 1024 --target_embed_dimension 1024 --patchsize 3 --anomaly_scorer_num_nn 1 \
-  sampler -p 0.1 approx_greedy_coreset \
-  dataset --resize 256 --imagesize 224 -d pill mvtec data/mvtec
-```
-
-**DINOv2 (`dinov2_vits14`, layers `blocks.7`, `blocks.11`):**
-```bash
-python scripts/train_patchcore.py --gpu 0 --seed 0 --save_patchcore_model results \
-  patch_core -b dinov2_vits14 --pretrain_embed_dimension 384 --target_embed_dimension 384 --patchsize 3 --anomaly_scorer_num_nn 1 \
-  sampler -p 0.1 approx_greedy_coreset \
-  dataset --resize 256 --imagesize 224 -d pill mvtec data/mvtec
-```
-
-**ConvNeXt (`convnext_tiny`, layers `stages.1`, `stages.2`):**
-```bash
-python scripts/train_patchcore.py --gpu 0 --seed 0 --save_patchcore_model results \
-  patch_core -b convnext_tiny --pretrain_embed_dimension 512 --target_embed_dimension 512 --patchsize 3 --anomaly_scorer_num_nn 1 \
-  sampler -p 0.1 approx_greedy_coreset \
-  dataset --resize 256 --imagesize 224 -d pill mvtec data/mvtec
-```
-
-**Lightweight Edge (`mobilenetv3_large`, layers `blocks.2`, `blocks.4`):**
-```bash
-python scripts/train_patchcore.py --gpu 0 --seed 0 --save_patchcore_model results \
-  patch_core -b mobilenetv3_large --pretrain_embed_dimension 256 --target_embed_dimension 256 --patchsize 3 --anomaly_scorer_num_nn 1 \
-  sampler -p 0.1 approx_greedy_coreset \
-  dataset --resize 256 --imagesize 224 -d pill mvtec data/mvtec
-```
-
-### 2. Evaluate Saved Model (`scripts/evaluate_patchcore.py`)
+Fits the PatchCore memory bank on `train/good/`, then scores `test/` automatically. Default layers, embedding size, and device (`cuda` if available, else `cpu`) are picked from `--backbone`.
 
 ```bash
-python scripts/evaluate_patchcore.py --gpu 0 --seed 0 eval_results \
-  patch_core_loader -p results/project/group/models/mvtec_pill \
-  dataset --resize 256 --imagesize 224 -d pill mvtec data/mvtec
+python scripts/train_patchcore.py \
+  --backbone dinov2 \
+  --data-dir data/mvtec \
+  --category pill \
+  --save-model \
+  --save-heatmaps
 ```
 
----
+- `--backbone`: `wideresnet50`, `dinov2`, `vit`, or `swin`
+- `--data-dir` / `--category`: MVTec root folder and class name
+- `--save-model`: saves FAISS index and config for later reuse
+- `--save-heatmaps`: optional, saves input / mask / heatmap PNGs
 
-## Supported Backbones & Default Layers
+**Output** under `results/<backbone>_<category>/`:
+- `results.csv` — `instance_auroc`, `full_pixel_auroc`, and `anomaly_pixel_auroc`
+- `model/` — `nnscorer_search_index.faiss` and `patchcore_params.pkl`
+- `heatmaps/` — side-by-side PNG comparisons
 
-| Family | Backbone Flag (`-b`) | Default Layers (`-le`) |
-| :--- | :--- | :--- |
-| **Baseline CNN** | `wideresnet50`, `wideresnet101`, `resnet50`, `resnext101` | `layer2`, `layer3` |
-| **DenseNet** | `densenet121`, `densenet201` | `features.denseblock2`, `features.denseblock3` |
-| **Modern ConvNet** | `convnext_tiny`, `convnext_small`, `convnext_base`, `convnextv2_tiny`, `convnextv2_base` | `stages.1`, `stages.2` |
-| **Self-Supervised ViT** | `dinov2_vits14`, `dinov2_vitb14` | `blocks.7`, `blocks.11` |
-| **Self-Supervised ViT (Large)** | `dinov2_vitl14` | `blocks.15`, `blocks.23` |
-| **Supervised ViT** | `vit_small`, `vit_base`, `vit_deit_base` | `blocks.7`, `blocks.11` |
-| **Swin Transformer** | `vit_swin_base` | `layers.1`, `layers.2` |
-| **Lightweight / Edge** | `mobilenetv3_large`, `efficientnet_b0`, `efficientnet_b3`, `efficientnetv2_s`, `efficientnetv2_m` | `blocks.2`, `blocks.4` |
+### 2. Evaluate a saved model
 
----
+Runs inference on `test/` using a previously saved `model/` folder without rebuilding the memory bank.
 
-## Repository Layout
+```bash
+python scripts/evaluate_patchcore.py \
+  --model-dir results/dinov2_pill/model \
+  --data-dir data/mvtec \
+  --category pill \
+  --output-dir eval_results
+```
 
-- `src/agdc/core/` — `detector.py` (`PatchCore`), `backbones.py`, `features.py`, `sampler.py`
-- `src/agdc/datasets/` — `mvtec.py`
-- `src/agdc/evaluation/` — `metrics.py`, `utils.py`
-- `scripts/` — `train_patchcore.py`, `evaluate_patchcore.py`
-- `data/baselines/` — Official paper benchmark CSVs
-- `doc.md` — Research & engineering log by phase
+- `--model-dir`: `model/` folder created by `--save-model`
+- `--output-dir`: where `results.csv` (and optional `heatmaps/`) are written
+
+Run `python scripts/train_patchcore.py --help` to see all flags (`--resize`, `--imagesize`, `--coreset-ratio`, `--device`, `--layers`, `--embed-dim`).
+
+## Backbones
+
+| `--backbone` | Type | Default layers | Embed dim |
+| :--- | :--- | :--- | :--- |
+| `wideresnet50` | CNN baseline | `layer2`, `layer3` | `1024` |
+| `dinov2` | Self-supervised ViT (Small/14) | `blocks.7`, `blocks.11` | `384` |
+| `vit` | Supervised ViT (Base/16) | `blocks.7`, `blocks.11` | `768` |
+| `swin` | Hierarchical Transformer (Base) | `layers.1`, `layers.2` | `512` |

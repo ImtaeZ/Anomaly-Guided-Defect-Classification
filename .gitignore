@@ -14,17 +14,22 @@ dist/
 venv/
 env/
 
-# Pytest / coverage
+# Pytest / coverage / notebooks
 .pytest_cache/
 .coverage
+.ipynb_checkpoints/
 
-# Datasets & large model weights (keep baselines & lightweight configs)
+# Datasets, runs, logs, and saved model binaries
 data/mvtec/
-data/custom_pill/
+data/custom_*/
 results/
-saved_models/**/*.faiss
-saved_models/**/*.pth
-saved_models/**/*.pt
+eval_results/
+saved_models/
+*.faiss
+*.pkl
+*.pth
+*.pt
+*.log
 
 # Frontend
 frontend/node_modules/

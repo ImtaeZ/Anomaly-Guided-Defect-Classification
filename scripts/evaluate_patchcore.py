@@ -1,275 +1,79 @@
-import contextlib
-import gc
-import logging
-import os
+"""Evaluate a saved PatchCore model on an MVTec AD test split."""
+
+import argparse
+from pathlib import Path
 import sys
 
-import click
-import numpy as np
-import torch
+# Ensure the project root is importable when running `python scripts/evaluate_patchcore.py`.
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
-from agdc.core import detector
-from agdc.core import features
-from agdc.evaluation import metrics
-from agdc.evaluation import utils
-
-LOGGER = logging.getLogger(__name__)
-
-_DATASETS = {"mvtec": ["agdc.datasets.mvtec", "MVTecDataset"]}
+from src.runner import configure_logging, evaluate_saved_model
 
 
-@click.group(chain=True)
-@click.argument("results_path", type=str)
-@click.option("--gpu", type=int, default=[0], multiple=True, show_default=True)
-@click.option("--seed", type=int, default=0, show_default=True)
-@click.option("--save_segmentation_images", is_flag=True)
-def main(**kwargs):
-    pass
-
-
-@main.result_callback()
-def run(methods, results_path, gpu, seed, save_segmentation_images):
-    methods = {key: item for (key, item) in methods}
-
-    os.makedirs(results_path, exist_ok=True)
-
-    device = utils.set_torch_device(gpu)
-    device_context = (
-        torch.cuda.device("cuda:{}".format(device.index))
-        if "cuda" in device.type.lower()
-        else contextlib.suppress()
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Load a saved PatchCore model and evaluate it on MVTec AD."
     )
-
-    result_collect = []
-
-    dataloader_iter, n_dataloaders = methods["get_dataloaders_iter"]
-    dataloader_iter = dataloader_iter(seed)
-    patchcore_iter, n_patchcores = methods["get_patchcore_iter"]
-    patchcore_iter = patchcore_iter(device)
-    if not (n_dataloaders == n_patchcores or n_patchcores == 1):
-        raise ValueError(
-            "Please ensure that #PatchCores == #Datasets or #PatchCores == 1!"
-        )
-
-    for dataloader_count, dataloaders in enumerate(dataloader_iter):
-        LOGGER.info(
-            "Evaluating dataset [{}] ({}/{})...".format(
-                dataloaders["testing"].name, dataloader_count + 1, n_dataloaders
-            )
-        )
-
-        utils.fix_seeds(seed, device)
-
-        dataset_name = dataloaders["testing"].name
-
-        with device_context:
-            torch.cuda.empty_cache()
-            if dataloader_count < n_patchcores:
-                PatchCore_list = next(patchcore_iter)
-
-            aggregator = {"scores": [], "segmentations": []}
-            for i, PatchCore in enumerate(PatchCore_list):
-                torch.cuda.empty_cache()
-                LOGGER.info(
-                    "Embedding test data with models ({}/{})".format(
-                        i + 1, len(PatchCore_list)
-                    )
-                )
-                scores, segmentations, labels_gt, masks_gt = PatchCore.predict(
-                    dataloaders["testing"]
-                )
-                aggregator["scores"].append(scores)
-                aggregator["segmentations"].append(segmentations)
-
-            scores = np.array(aggregator["scores"])
-            min_scores = scores.min(axis=-1).reshape(-1, 1)
-            max_scores = scores.max(axis=-1).reshape(-1, 1)
-            scores = (scores - min_scores) / (max_scores - min_scores)
-            scores = np.mean(scores, axis=0)
-
-            segmentations = np.array(aggregator["segmentations"])
-            min_scores = (
-                segmentations.reshape(len(segmentations), -1)
-                .min(axis=-1)
-                .reshape(-1, 1, 1, 1)
-            )
-            max_scores = (
-                segmentations.reshape(len(segmentations), -1)
-                .max(axis=-1)
-                .reshape(-1, 1, 1, 1)
-            )
-            segmentations = (segmentations - min_scores) / (max_scores - min_scores)
-            segmentations = np.mean(segmentations, axis=0)
-
-            anomaly_labels = [
-                x[1] != "good" for x in dataloaders["testing"].dataset.data_to_iterate
-            ]
-
-            if save_segmentation_images:
-                image_paths = [
-                    x[2] for x in dataloaders["testing"].dataset.data_to_iterate
-                ]
-                mask_paths = [
-                    x[3] for x in dataloaders["testing"].dataset.data_to_iterate
-                ]
-
-                def image_transform(image):
-                    in_std = np.array(
-                        dataloaders["testing"].dataset.transform_std
-                    ).reshape(-1, 1, 1)
-                    in_mean = np.array(
-                        dataloaders["testing"].dataset.transform_mean
-                    ).reshape(-1, 1, 1)
-                    image = dataloaders["testing"].dataset.transform_img(image)
-                    return np.clip(
-                        (image.numpy() * in_std + in_mean) * 255, 0, 255
-                    ).astype(np.uint8)
-
-                def mask_transform(mask):
-                    return dataloaders["testing"].dataset.transform_mask(mask).numpy()
-
-                utils.plot_segmentation_images(
-                    results_path,
-                    image_paths,
-                    segmentations,
-                    scores,
-                    mask_paths,
-                    image_transform=image_transform,
-                    mask_transform=mask_transform,
-                )
-
-            LOGGER.info("Computing evaluation metrics.")
-            auroc = metrics.compute_imagewise_retrieval_metrics(
-                scores, anomaly_labels
-            )["auroc"]
-
-            pixel_scores = metrics.compute_pixelwise_retrieval_metrics(
-                segmentations, masks_gt
-            )
-            full_pixel_auroc = pixel_scores["auroc"]
-
-            sel_idxs = []
-            for i in range(len(masks_gt)):
-                if np.sum(masks_gt[i]) > 0:
-                    sel_idxs.append(i)
-            pixel_scores = metrics.compute_pixelwise_retrieval_metrics(
-                [segmentations[i] for i in sel_idxs], [masks_gt[i] for i in sel_idxs]
-            )
-            anomaly_pixel_auroc = pixel_scores["auroc"]
-
-            result_collect.append(
-                {
-                    "dataset_name": dataset_name,
-                    "instance_auroc": auroc,
-                    "full_pixel_auroc": full_pixel_auroc,
-                    "anomaly_pixel_auroc": anomaly_pixel_auroc,
-                }
-            )
-
-            for key, item in result_collect[-1].items():
-                if key != "dataset_name":
-                    LOGGER.info("{0}: {1:3.3f}".format(key, item))
-
-            del PatchCore_list
-            gc.collect()
-
-        LOGGER.info("\n\n-----\n")
-
-    result_metric_names = list(result_collect[-1].keys())[1:]
-    result_dataset_names = [results["dataset_name"] for results in result_collect]
-    result_scores = [list(results.values())[1:] for results in result_collect]
-    utils.compute_and_store_final_results(
-        results_path,
-        result_scores,
-        column_names=result_metric_names,
-        row_names=result_dataset_names,
+    parser.add_argument(
+        "--model-dir",
+        required=True,
+        help="Directory containing patchcore_params.pkl and nnscorer_search_index.faiss.",
     )
+    parser.add_argument(
+        "--data-dir",
+        required=True,
+        help="Path to the MVTec AD root folder (e.g. data/mvtec).",
+    )
+    parser.add_argument(
+        "--category",
+        "-c",
+        default="pill",
+        help="MVTec AD category name (default: pill).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default="eval_results",
+        help="Where to write results.csv and optional heatmaps (default: eval_results).",
+    )
+    parser.add_argument("--resize", type=int, default=256, help="Resize shorter edge (default: 256).")
+    parser.add_argument("--imagesize", type=int, default=224, help="Center-crop size (default: 224).")
+    parser.add_argument("--batch-size", type=int, default=8, help="DataLoader batch size (default: 8).")
+    parser.add_argument("--num-workers", type=int, default=4, help="DataLoader workers (default: 4).")
+    parser.add_argument(
+        "--device",
+        default="auto",
+        help="Compute device: 'auto', 'cpu', 'cuda', or 'cuda:0' (default: auto).",
+    )
+    parser.add_argument("--seed", type=int, default=0, help="Random seed (default: 0).")
+    parser.add_argument("--save-heatmaps", action="store_true", help="Save test heatmap visualizations.")
+    parser.add_argument(
+        "--no-pretrained",
+        action="store_true",
+        help="Skip downloading pretrained weights when rebuilding backbone (for offline tests).",
+    )
+    return parser.parse_args()
 
 
-@main.command("patch_core_loader")
-@click.option("--patch_core_paths", "-p", type=str, multiple=True, default=[])
-@click.option("--faiss_on_gpu", is_flag=True)
-@click.option("--faiss_num_workers", type=int, default=8)
-def patch_core_loader(patch_core_paths, faiss_on_gpu, faiss_num_workers):
-    def get_patchcore_iter(device):
-        for patch_core_path in patch_core_paths:
-            loaded_patchcores = []
-            gc.collect()
-            n_patchcores = len(
-                [x for x in os.listdir(patch_core_path) if ".faiss" in x]
-            )
-            if n_patchcores == 1:
-                nn_method = features.FaissNN(faiss_on_gpu, faiss_num_workers)
-                patchcore_instance = detector.PatchCore(device)
-                patchcore_instance.load_from_path(
-                    load_path=patch_core_path, device=device, nn_method=nn_method
-                )
-                loaded_patchcores.append(patchcore_instance)
-            else:
-                for i in range(n_patchcores):
-                    nn_method = features.FaissNN(
-                        faiss_on_gpu, faiss_num_workers
-                    )
-                    patchcore_instance = detector.PatchCore(device)
-                    patchcore_instance.load_from_path(
-                        load_path=patch_core_path,
-                        device=device,
-                        nn_method=nn_method,
-                        prepend="Ensemble-{}-{}_".format(i + 1, n_patchcores),
-                    )
-                    loaded_patchcores.append(patchcore_instance)
-
-            yield loaded_patchcores
-
-    return ("get_patchcore_iter", [get_patchcore_iter, len(patch_core_paths)])
-
-
-@main.command("dataset")
-@click.argument("name", type=str)
-@click.argument("data_path", type=click.Path(exists=True, file_okay=False))
-@click.option("--subdatasets", "-d", multiple=True, type=str, required=True)
-@click.option("--batch_size", default=1, type=int, show_default=True)
-@click.option("--num_workers", default=8, type=int, show_default=True)
-@click.option("--resize", default=256, type=int, show_default=True)
-@click.option("--imagesize", default=224, type=int, show_default=True)
-@click.option("--augment", is_flag=True)
-def dataset(
-    name, data_path, subdatasets, batch_size, resize, imagesize, num_workers, augment
-):
-    dataset_info = _DATASETS[name]
-    dataset_library = __import__(dataset_info[0], fromlist=[dataset_info[1]])
-
-    def get_dataloaders_iter(seed):
-        for subdataset in subdatasets:
-            test_dataset = dataset_library.__dict__[dataset_info[1]](
-                data_path,
-                classname=subdataset,
-                resize=resize,
-                imagesize=imagesize,
-                split=dataset_library.DatasetSplit.TEST,
-                seed=seed,
-            )
-
-            test_dataloader = torch.utils.data.DataLoader(
-                test_dataset,
-                batch_size=batch_size,
-                shuffle=False,
-                num_workers=num_workers,
-                pin_memory=True,
-            )
-
-            test_dataloader.name = name
-            if subdataset is not None:
-                test_dataloader.name += "_" + subdataset
-
-            dataloader_dict = {"testing": test_dataloader}
-
-            yield dataloader_dict
-
-    return ("get_dataloaders_iter", [get_dataloaders_iter, len(subdatasets)])
+def main() -> None:
+    configure_logging()
+    args = parse_args()
+    evaluate_saved_model(
+        model_dir=args.model_dir,
+        data_dir=args.data_dir,
+        category=args.category,
+        output_dir=args.output_dir,
+        resize=args.resize,
+        imagesize=args.imagesize,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        device_name=args.device,
+        seed=args.seed,
+        save_heatmaps=args.save_heatmaps,
+        pretrained=not args.no_pretrained,
+    )
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    LOGGER.info("Command line arguments: {}".format(" ".join(sys.argv)))
     main()

@@ -1,163 +1,118 @@
+"""Unit tests for PatchCore fitting, prediction, saving, and loading."""
+
 import numpy as np
+import torch
 import torch.utils.data
-from torchvision import models
 
-from agdc.core import detector
-from agdc.core import features as feature_modules
-from agdc.core import sampler as sampler_modules
-
-
-def _dummy_features(number_of_examples, shape_of_examples):
-    return torch.Tensor(
-        np.stack(number_of_examples * [np.ones(shape_of_examples)], axis=0)
-    )
+from src.core import backbones
+from src.core import detector
+from src.core import features as feature_modules
+from src.core import sampler as sampler_modules
 
 
-def _dummy_constant_dataloader(number_of_examples, shape_of_examples):
-    features = _dummy_features(number_of_examples, shape_of_examples)
-    return torch.utils.data.DataLoader(features, batch_size=1)
+def _dummy_constant_dataloader(num_examples: int, shape):
+    data = torch.ones((num_examples, *shape), dtype=torch.float32)
+    return torch.utils.data.DataLoader(data, batch_size=2)
 
 
-def _dummy_various_features(number_of_examples, shape_of_examples):
-    images = torch.ones((number_of_examples, *shape_of_examples))
-    multiplier = torch.arange(number_of_examples) / float(number_of_examples)
+def _dummy_various_dataloader(num_examples: int, shape):
+    images = torch.ones((num_examples, *shape), dtype=torch.float32)
+    multiplier = torch.arange(num_examples, dtype=torch.float32) / float(num_examples)
     for _ in range(images.ndim - 1):
         multiplier = multiplier.unsqueeze(-1)
-    return multiplier * images
+    return torch.utils.data.DataLoader(multiplier * images, batch_size=2)
 
 
-def _dummy_various_dataloader(number_of_examples, shape_of_examples):
-    features = _dummy_various_features(number_of_examples, shape_of_examples)
-    return torch.utils.data.DataLoader(features, batch_size=1)
-
-
-def _dummy_images(number_of_examples, image_shape):
+def _standard_patchcore(image_dimension: int, num_nn: int = 1) -> detector.PatchCore:
     torch.manual_seed(0)
-    return torch.rand([number_of_examples, *image_shape])
-
-
-def _dummy_image_random_dataloader(number_of_examples, image_shape):
-    images = _dummy_images(number_of_examples, image_shape)
-    return torch.utils.data.DataLoader(images, batch_size=4)
-
-
-def _standard_patchcore(image_dimension):
-    patchcore_instance = detector.PatchCore(torch.device("cpu"))
-    backbone = models.wide_resnet50_2(weights=None)
-    backbone.name, backbone.seed = "wideresnet50", 0
-    patchcore_instance.load(
+    backbone = backbones.load("wideresnet50", pretrained=False)
+    model = detector.PatchCore(torch.device("cpu"))
+    model.load(
         backbone=backbone,
-        layers_to_extract_from=["layer2", "layer3"],
+        layers_to_extract_from=backbones.get_default_layers("wideresnet50"),
         device=torch.device("cpu"),
         input_shape=[3, image_dimension, image_dimension],
-        pretrain_embed_dimension=1024,
-        target_embed_dimension=1024,
+        pretrain_embed_dimension=256,
+        target_embed_dimension=256,
         patchsize=3,
         patchstride=1,
-        spade_nn=2,
+        anomaly_score_num_nn=num_nn,
     )
-    return patchcore_instance
-
-
-def _load_patchcore_from_path(load_path):
-    patchcore_instance = detector.PatchCore(torch.device("cpu"))
-    patchcore_instance.load_from_path(
-        load_path=load_path,
-        device=torch.device("cpu"),
-        prepend="temp_patchcore",
-        nn_method=feature_modules.FaissNN(False, 4),
-    )
-    return patchcore_instance
-
-
-def _approximate_greedycoreset_sampler_with_reduction(
-    sampling_percentage, johnsonlindenstrauss_dim
-):
-    return sampler_modules.ApproximateGreedyCoresetSampler(
-        percentage=sampling_percentage,
-        device=torch.device("cpu"),
-        number_of_starting_points=10,
-        dimension_to_project_features_to=johnsonlindenstrauss_dim,
-    )
+    return model
 
 
 def test_dummy_patchcore():
     image_dimension = 112
     model = _standard_patchcore(image_dimension)
-    training_dataloader = _dummy_constant_dataloader(
-        4, [3, image_dimension, image_dimension]
-    )
-    model.fit(training_dataloader)
+    train_loader = _dummy_constant_dataloader(4, [3, image_dimension, image_dimension])
+    model.fit(train_loader)
 
-    test_features = torch.Tensor(2 * np.ones([2, 3, image_dimension, image_dimension]))
-    scores, masks = model.predict(test_features)
+    test_images = torch.full((2, 3, image_dimension, image_dimension), 2.0)
+    scores, masks = model.predict(test_images)
 
-    assert all([score > 0 for score in scores])
+    assert all(score > 0 for score in scores)
     for mask in masks:
-        assert np.all(mask.shape == (image_dimension, image_dimension))
+        assert mask.shape == (image_dimension, image_dimension)
 
 
 def test_patchcore_on_dataloader():
-    """Test PatchCore on dataloader and assure training scores are zero."""
+    """Training inputs queried against their own memory bank should score near zero."""
     image_dimension = 112
     model = _standard_patchcore(image_dimension)
+    train_loader = _dummy_constant_dataloader(4, [3, image_dimension, image_dimension])
+    model.fit(train_loader)
 
-    training_dataloader = _dummy_constant_dataloader(
-        4, [3, image_dimension, image_dimension]
+    scores, masks, _, _ = model.predict(train_loader)
+
+    assert all(score < 1e-3 for score in scores)
+    for mask in masks:
+        assert mask.shape == (image_dimension, image_dimension)
+
+
+def test_patchcore_save_and_load_roundtrip(tmp_path):
+    """Saved FAISS index, k-NN count, and predictions survive a full save/load round-trip."""
+    image_dimension = 112
+    model = _standard_patchcore(image_dimension, num_nn=3)
+    train_loader = _dummy_constant_dataloader(4, [3, image_dimension, image_dimension])
+    model.fit(train_loader)
+    model.save_to_path(str(tmp_path), prepend="temp_")
+
+    test_images = torch.full((2, 3, image_dimension, image_dimension), 1.234)
+    original_scores, original_masks = model.predict(test_images)
+
+    torch.manual_seed(0)
+    reloaded = detector.PatchCore(torch.device("cpu"))
+    reloaded.load_from_path(
+        load_path=str(tmp_path),
+        device=torch.device("cpu"),
+        nn_method=feature_modules.FaissNN(False, 4),
+        prepend="temp_",
+        pretrained=False,
     )
-    model.fit(training_dataloader)
-    scores, masks, labels_gt, masks_gt = model.predict(training_dataloader)
 
-    assert all([score < 1e-3 for score in scores])
-    for mask, mask_gt in zip(masks, masks_gt):
-        assert np.all(mask.shape == (image_dimension, image_dimension))
-        assert np.all(mask_gt.shape == (image_dimension, image_dimension))
+    assert reloaded.anomaly_scorer.n_nearest_neighbours == 3
+    reloaded_scores, reloaded_masks = reloaded.predict(test_images)
+    assert np.allclose(original_scores, reloaded_scores, atol=1e-5)
+    for orig_mask, new_mask in zip(original_masks, reloaded_masks):
+        assert np.allclose(orig_mask, new_mask, atol=1e-5)
 
 
-def test_patchcore_load_and_saving(tmp_path):
+def test_patchcore_with_coreset_sampler():
     image_dimension = 112
     model = _standard_patchcore(image_dimension)
-
-    training_dataloader = _dummy_constant_dataloader(
-        4, [3, image_dimension, image_dimension]
-    )
-    model.fit(training_dataloader)
-    model.save_to_path(str(tmp_path), "temp_patchcore")
-
-    test_features = torch.Tensor(
-        1.234 * np.ones([2, 3, image_dimension, image_dimension])
-    )
-    scores, masks = model.predict(test_features)
-    other_scores, other_masks = model.predict(test_features)
-
-    assert np.all(scores == other_scores)
-    for mask, other_mask in zip(masks, other_masks):
-        assert np.all(mask == other_mask)
-
-
-def test_patchcore_real_data():
-    image_dimension = 112
-    sampling_percentage = 0.1
-    model = _standard_patchcore(image_dimension)
-    model.sampler = _approximate_greedycoreset_sampler_with_reduction(
-        sampling_percentage=sampling_percentage,
-        johnsonlindenstrauss_dim=64,
+    model.featuresampler = sampler_modules.ApproximateGreedyCoresetSampler(
+        percentage=0.1,
+        device=torch.device("cpu"),
+        number_of_starting_points=5,
+        dimension_to_project_features_to=64,
     )
 
-    num_dummy_train_images = 50
-    training_dataloader = _dummy_various_dataloader(
-        num_dummy_train_images, [3, image_dimension, image_dimension]
-    )
-    model.fit(training_dataloader)
+    train_loader = _dummy_various_dataloader(8, [3, image_dimension, image_dimension])
+    model.fit(train_loader)
 
-    num_dummy_test_images = 5
-    test_dataloader = _dummy_various_dataloader(
-        num_dummy_test_images, [3, image_dimension, image_dimension]
-    )
-    scores, masks, labels_gt, masks_gt = model.predict(test_dataloader)
+    test_loader = _dummy_various_dataloader(3, [3, image_dimension, image_dimension])
+    scores, masks, _, _ = model.predict(test_loader)
 
-    for mask, mask_gt in zip(masks, masks_gt):
-        assert np.all(mask.shape == (image_dimension, image_dimension))
-        assert np.all(mask_gt.shape == (image_dimension, image_dimension))
-
-    assert len(scores) == 5
+    assert len(scores) == 3
+    for mask in masks:
+        assert mask.shape == (image_dimension, image_dimension)
