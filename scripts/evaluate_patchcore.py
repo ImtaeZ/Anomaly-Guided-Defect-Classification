@@ -50,6 +50,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=0, help="Random seed (default: 0).")
     parser.add_argument("--save-heatmaps", action="store_true", help="Save test heatmap visualizations.")
     parser.add_argument("--clip", action="store_true", help="Classify PatchCore regions with zero-shot CLIP (pill only).")
+    parser.add_argument(
+        "--clip-compare", action="store_true",
+        help="Compare CLIP on full images, PatchCore crops, and ground-truth crops of pill defects.",
+    )
     parser.add_argument("--clip-roi-threshold", type=float, default=0.6, help="Fraction of each heatmap's range used to select a region (default: 0.6).")
     parser.add_argument("--clip-roi-margin", type=float, default=0.15, help="Fraction of the region size added to each side (default: 0.15).")
     parser.add_argument("--clip-anomaly-threshold", type=float, help="Skip CLIP when the raw PatchCore image score is below this value.")
@@ -60,8 +64,10 @@ def parse_args() -> argparse.Namespace:
         help="Skip downloading pretrained weights when rebuilding backbone (for offline tests).",
     )
     args = parser.parse_args()
-    if args.clip and args.category != "pill":
-        parser.error("--clip currently supports only --category pill")
+    if (args.clip or args.clip_compare) and args.category != "pill":
+        parser.error("--clip and --clip-compare currently support only --category pill")
+    if args.clip_compare and args.clip_anomaly_threshold is not None:
+        parser.error("--clip-compare cannot be combined with --clip-anomaly-threshold")
     if not 0 < args.clip_roi_threshold <= 1:
         parser.error("--clip-roi-threshold must be in (0, 1]")
     if not 0 <= args.clip_roi_margin <= 1:
@@ -88,6 +94,7 @@ def main() -> None:
         save_heatmaps=args.save_heatmaps,
         pretrained=not args.no_pretrained,
         clip=args.clip,
+        clip_compare=args.clip_compare,
         clip_roi_threshold=args.clip_roi_threshold,
         clip_roi_margin=args.clip_roi_margin,
         clip_anomaly_threshold=args.clip_anomaly_threshold,

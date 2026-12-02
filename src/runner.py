@@ -266,14 +266,17 @@ def evaluate_saved_model(
     pretrained: bool = True,
     *,
     clip: bool = False,
+    clip_compare: bool = False,
     clip_roi_threshold: float = 0.6,
     clip_roi_margin: float = 0.15,
     clip_anomaly_threshold: Optional[float] = None,
     clip_cache_dir: Optional[str] = None,
 ) -> Dict[str, float]:
     """Load a saved PatchCore model from ``model_dir`` and evaluate on ``category``."""
-    if clip and category != "pill":
+    if (clip or clip_compare) and category != "pill":
         raise ValueError("CLIP prompts are available for the pill category only.")
+    if clip_compare and clip_anomaly_threshold is not None:
+        raise ValueError("CLIP comparison requires classification without an anomaly score gate.")
     device = utils.resolve_device(device_name)
     utils.fix_seeds(seed)
     pin_memory = device.type == "cuda"
@@ -315,13 +318,14 @@ def evaluate_saved_model(
         [[result["instance_auroc"], result["full_pixel_auroc"], result["anomaly_pixel_auroc"]]],
         row_names=[f"mvtec_{category}"],
     )
-    if clip:
-        from src.classification.clip import ClipClassifier, classify_defects
+    if clip or clip_compare:
+        from src.classification.clip import ClipClassifier, classify_defects, compare_clip_inputs
 
         classifier = ClipClassifier(device, cache_dir=clip_cache_dir)
-        classify_defects(
+        dataset_rows = test_loader.dataset.data_to_iterate
+        predictions = classify_defects(
             classifier,
-            test_loader.dataset.data_to_iterate,
+            dataset_rows,
             scores,
             segmentations,
             output_dir,
@@ -331,4 +335,9 @@ def evaluate_saved_model(
             roi_margin=clip_roi_margin,
             anomaly_threshold=clip_anomaly_threshold,
         )
+        if clip_compare:
+            compare_clip_inputs(
+                classifier, dataset_rows, predictions, output_dir,
+                batch_size=batch_size, roi_margin=clip_roi_margin,
+            )
     return result
