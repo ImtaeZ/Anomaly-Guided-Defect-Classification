@@ -119,6 +119,18 @@ python scripts/evaluate_patchcore.py \
 
 Run `python scripts/train_patchcore.py --help` to see all flags (`--resize`, `--imagesize`, `--coreset-ratio`, `--device`, `--layers`, `--embed-dim`).
 
+### 3. Classify pill defects with CLIP
+
+After installing `requirements.txt`, evaluate a saved `pill` PatchCore model with `--clip`:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/evaluate_patchcore.py --model-dir results/dinov2_pill/model --data-dir data/mvtec --category pill --output-dir eval_results --clip
+```
+
+Use the same `--resize` and `--imagesize` as the PatchCore training run. The first CLIP run downloads the OpenAI ViT-B/32 checkpoint. The evaluator thresholds each PatchCore heatmap, maps the padded box back to the original image, and ranks seven MVTec `pill` defect prompts against the crop.
+
+`clip_predictions.csv` records the image, ground-truth label, raw PatchCore score, status, predicted defect, cosine similarity, and original-image crop coordinates. `--clip-roi-threshold` and `--clip-roi-margin` adjust the crop. By default, all test images with a usable region receive a candidate defect label. For an anomaly gate, set `--clip-anomaly-threshold` to a raw PatchCore score chosen on separate validation data. The logged defect top-1 metric counts skipped defective images in its denominator.
+
 ## Backbones
 
 | `--backbone` | Type | Default layers | Embed dim |
@@ -130,7 +142,7 @@ Run `python scripts/train_patchcore.py --help` to see all flags (`--resize`, `--
 
 ## Docs
 
-See [docs/project_guide.pdf](docs/project_guide.pdf) for a short walkthrough of PatchCore, the Transformer backbone changes, and the planned CLIP and live demo steps.
+See [docs/project_guide.pdf](docs/project_guide.pdf) for a short walkthrough of PatchCore, the Transformer backbone changes, and the original CLIP and live demo plan.
 
 To rebuild the diagrams and PDF after editing `docs/project_guide.typ` or `docs/diagrams/*.tex`:
 

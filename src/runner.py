@@ -264,8 +264,16 @@ def evaluate_saved_model(
     seed: int = 0,
     save_heatmaps: bool = False,
     pretrained: bool = True,
+    *,
+    clip: bool = False,
+    clip_roi_threshold: float = 0.6,
+    clip_roi_margin: float = 0.15,
+    clip_anomaly_threshold: Optional[float] = None,
+    clip_cache_dir: Optional[str] = None,
 ) -> Dict[str, float]:
     """Load a saved PatchCore model from ``model_dir`` and evaluate on ``category``."""
+    if clip and category != "pill":
+        raise ValueError("CLIP prompts are available for the pill category only.")
     device = utils.resolve_device(device_name)
     utils.fix_seeds(seed)
     pin_memory = device.type == "cuda"
@@ -307,4 +315,20 @@ def evaluate_saved_model(
         [[result["instance_auroc"], result["full_pixel_auroc"], result["anomaly_pixel_auroc"]]],
         row_names=[f"mvtec_{category}"],
     )
+    if clip:
+        from src.classification.clip import ClipClassifier, classify_defects
+
+        classifier = ClipClassifier(device, cache_dir=clip_cache_dir)
+        classify_defects(
+            classifier,
+            test_loader.dataset.data_to_iterate,
+            scores,
+            segmentations,
+            output_dir,
+            resize=resize,
+            batch_size=batch_size,
+            roi_threshold=clip_roi_threshold,
+            roi_margin=clip_roi_margin,
+            anomaly_threshold=clip_anomaly_threshold,
+        )
     return result
