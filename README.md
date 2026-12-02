@@ -131,6 +131,34 @@ Use the same `--resize` and `--imagesize` as the PatchCore training run. The fir
 
 `clip_predictions.csv` records the image, ground-truth label, raw PatchCore score, status, predicted defect, cosine similarity, and original-image crop coordinates. `--clip-roi-threshold` and `--clip-roi-margin` adjust the crop. By default, all test images with a usable region receive a candidate defect label. For an anomaly gate, set `--clip-anomaly-threshold` to a raw PatchCore score chosen on separate validation data. The logged defect top-1 metric counts skipped defective images in its denominator.
 
+#### Compare full images and crops
+
+```powershell
+.\.venv\Scripts\python.exe scripts/evaluate_patchcore.py --model-dir results/dinov2_pill/model --data-dir data/mvtec --category pill --output-dir results/clip-comparison --clip-compare
+```
+
+`--clip-compare` uses the same CLIP model, prompts, and preprocessing on the same labeled defective images for all three inputs. It compares the original full image, the PatchCore heatmap crop, and a crop from the bounding box of the original ground-truth mask. Both crops use the same margin. The ground-truth crop uses annotations available during evaluation. A missing crop counts as incorrect, and the comparison runs without a PatchCore image-score gate.
+
+`clip_comparison_summary.csv` gives top-1 accuracy, macro recall, and coverage counts for each input. `clip_comparison_predictions.csv` contains the matched per-image predictions and crop coordinates.
+
+#### Test PatchCore crops with few-shot CLIP
+
+```powershell
+.\.venv\Scripts\python.exe scripts/compare_clip_few_shot.py --comparison-csv results/clip-comparison/clip_comparison_predictions.csv --data-dir data/mvtec --output-dir results/clip-3shot-comparison
+```
+
+This comparison holds the CLIP encoder, support images, and query images fixed across four views. The center crop has the same width and height as the corresponding PatchCore crop. Each view builds its own class prototypes by averaging the normalized CLIP embeddings of three support images per class. It then assigns each remaining image to the closest prototype by cosine similarity. The script reports top-1 accuracy and macro recall across 100 paired splits by default and exports the chosen support images for reproducibility.
+
+To test whether a crop adds information alongside the full image, add `--fuse-views` and use a new output directory. Both fusion methods give full-image and crop cosine scores equal weight. `few_shot_fusion_effects.csv` reports the macro-recall difference against full image alone and against full image plus center crop. The 95% intervals resample original images within each defect class and keep repeated query appearances of an image together.
+
+#### Compare classifiers for the demo
+
+```powershell
+.\.venv\Scripts\python.exe scripts/compare_clip_demo.py --comparison-csv results/clip-comparison/clip_comparison_predictions.csv --data-dir data/mvtec --output-dir results/clip-demo-classifier
+```
+
+The script compares 3-shot and 5-shot class prototypes with linear and RBF SVMs on frozen CLIP features. Each split reserves the same five labeled images per class for all methods, including the three used by the 3-shot baseline. All accuracy scores come from the remaining images in each split.
+
 ## Backbones
 
 | `--backbone` | Type | Default layers | Embed dim |

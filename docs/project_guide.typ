@@ -89,15 +89,16 @@
     #align(center)[#text(size: 9.5pt, weight: "bold")[Abstract]]
     #v(0.2em)
     #set text(size: 9.2pt)
-    This document reports our Stage 1 extension of PatchCore and outlines the
-    remaining classification and deployment stages. Starting from the original
+    This guide reports our extension of PatchCore and evaluates whether its
+    localization improves few-shot defect classification. Starting from the original
     WideResNet-50 CNN baseline, we introduce a spatial compatibility adapter that
     enables three Vision Transformer backbones—DINOv2, ViT-Base, and Swin-Base—to
     plug directly into PatchCore without altering downstream scoring. On the MVTec
     AD pill benchmark, DINOv2 achieves the highest pixel localization at 98.46%
-    full-pixel AUROC while running 6.6 times faster than WideResNet-50 on CPU,
-    whereas WideResNet-50 retains the highest image-level AUROC at 97.05%. Stage 2
-    cropped CLIP classification and live camera inspection remain planned.
+    full-pixel AUROC while fitting 6.6 times faster than WideResNet-50 on CPU,
+    whereas WideResNet-50 retains the highest image-level AUROC at 97.05%. In
+    three-shot CLIP classification, combining the full image with the PatchCore crop
+    increases macro recall from 38.10% to 42.70%.
   ]
 ]
 
@@ -135,7 +136,7 @@ $3 times 224 times 224$ input image and 267 normal training images from MVTec AD
   image("diagrams/pipeline_baseline.png", width: 100%),
   caption: [Baseline PatchCore architecture with WideResNet-50 showing concrete
   dimensions per image ($3 times 224 times 224$) and across 267 MVTec pill training
-  images. Dashed blocks indicate planned Stage 2 classification and live deployment.],
+  images. Dashed blocks indicate the Stage 2 classification workflow and planned live deployment.],
 ) <fig-baseline>
 
 == Replacing WideResNet-50 with Vision Transformers
@@ -223,19 +224,83 @@ anomaly responses across the normal tablet surface.
 ) <fig-qual>
 
 // =============================================================================
-// Section 3: Defect Classification with CLIP (TODO)
+// Section 3: Defect Classification with CLIP
 // =============================================================================
-= Defect Classification with CLIP (TODO)
+= Defect Classification with CLIP
 
-Stage 1 detects and localizes anomalies but does not identify the defect category.
-Because fine defects such as scratches or dark specks often cover less than 5% of
-the tablet, running zero-shot CLIP on the full image is dominated by normal tablet
-appearance. Our planned approach thresholds the Stage 1 heatmap to extract a tight
-bounding box around the anomalous region, crops the original image with a small
-margin, and scores that zoomed crop with CLIP against descriptive prompts for each
-defect type. If zero-shot accuracy remains low, we will reuse the same cropped
-embeddings with a lightweight linear or nearest-prototype classifier trained on
-3 to 5 labeled examples per defect class.
+== Setup and zero-shot baseline
+
+Stage 2 assigns one of seven defect types to an image. PatchCore with DINOv2
+provides a heatmap, which we threshold at 60% of its per-image range. We enclose
+the selected pixels in a bounding box, map it to the original image coordinates,
+and expand it by 15% of the box width or height on each side.
+
+As an initial baseline, frozen CLIP ViT-B/32 ranked one text prompt per class on
+all 141 defective MVTec AD pill images. Top-1 accuracy was 13.48% for the full
+image, 15.60% for the PatchCore crop, and 12.06% for a crop from the ground-truth
+mask. These results motivated using labeled image examples.
+
+== Three-shot comparison
+
+We drew three labeled support images per defect class and evaluated the
+remaining 120 images. Across 100 seeded splits, all methods shared the same
+support and query images within each split. For each view, we averaged the
+normalized CLIP embeddings of the support images in each class and normalized
+the result to form a class prototype. The two-view methods gave equal weight to
+the full-image and crop cosine scores before selecting the highest-scoring class.
+The center crop used the same width and height as the corresponding PatchCore
+crop, with its location fixed at the image center.
+
+#figure(
+  ieeetable(
+    columns: (2.3fr, 0.8fr, 0.9fr),
+    align: (left, right, right),
+    header: ([CLIP input], [Top-1 accuracy], [Macro recall]),
+    [Full image], [34.56%], [38.10%],
+    [Full image + size-matched center crop], [29.02%], [36.33%],
+    [*Full image + PatchCore crop*], [*36.95%*], [*42.70%*],
+  ),
+  caption: [Mean classification scores across 100 paired three-shot splits.
+  Macro recall, the primary metric, weights all seven defect classes equally.],
+) <tab-clip-3shot>
+
+#figure(
+  ieeetable(
+    columns: (1.85fr, 1fr, 1fr),
+    align: (left, right, right),
+    header: ([Baseline], [Macro recall gain], [95% bootstrap CI]),
+    [Full image], [*+4.60 pp*], [+1.22 to +8.00 pp],
+    [Full image + size-matched center crop], [*+6.36 pp*], [+4.14 to +8.61 pp],
+  ),
+  caption: [Macro recall gains for full image + PatchCore crop. Differences use
+  unrounded scores. We generated 10,000 paired bootstrap samples by resampling
+  original images within each class, keeping all query appearances of each image
+  together across splits.],
+) <tab-clip-effects>
+
+Both 95% intervals in @tab-clip-effects lie above zero, indicating statistically
+significant gains in macro recall at the nominal 95% confidence level for this
+evaluation. The comparison with the size-matched center crop supports the value
+of the location selected by PatchCore. Top-1 accuracy also increased by 2.39
+percentage points over full-image input and by 7.93 points over the center-crop
+combination. The splits reuse the same collection of pill images, so validation
+on a new image collection is needed to establish how well the gains generalize.
+
+#figure(
+  image("diagrams/clip_3shot_confusion.svg", width: 100%),
+  caption: [Row-normalized confusion matrices for the three methods in
+  @tab-clip-3shot. Each panel pools 12,000 query predictions across the 100 shared
+  splits. Entries show percentages within each true class, rounded to whole
+  numbers. Contam. denotes contamination, and imprint denotes faulty imprint.],
+) <fig-clip-confusion>
+
+Compared with full-image input, PatchCore fusion raises recall for pill type
+from 71.00% to 95.33% and for contamination from 22.22% to 40.11%.
+Recall for combined defects falls from 32.57% to 23.21%.
+
+== RBF SVM Demo Classifier (TODO)
+
+Document the separate five-shot RBF SVM experiment for the demo.
 
 // =============================================================================
 // Section 4: Live Camera Demo (TODO)
