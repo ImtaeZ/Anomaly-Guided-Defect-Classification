@@ -98,7 +98,8 @@
     full-pixel AUROC while fitting 6.6 times faster than WideResNet-50 on CPU,
     whereas WideResNet-50 retains the highest image-level AUROC at 97.05%. In
     three-shot CLIP classification, combining the full image with the PatchCore crop
-    increases macro recall from 38.10% to 42.70%.
+    increases macro recall from 38.10% to 42.70%. A local browser demo combines
+    PatchCore with a five-shot CLIP classifier to inspect camera frames.
   ]
 ]
 
@@ -136,7 +137,7 @@ $3 times 224 times 224$ input image and 267 normal training images from MVTec AD
   image("diagrams/pipeline_baseline.png", width: 100%),
   caption: [Baseline PatchCore architecture with WideResNet-50 showing concrete
   dimensions per image ($3 times 224 times 224$) and across 267 MVTec pill training
-  images. Dashed blocks indicate the Stage 2 classification workflow and planned live deployment.],
+  images. The dashed blocks show the Stage 2 and camera workflows as originally proposed.],
 ) <fig-baseline>
 
 == Replacing WideResNet-50 with Vision Transformers
@@ -173,7 +174,7 @@ embedding dimension $D$ and resulting 10% memory-bank size.
 We evaluate all four backbones on the MVTec AD pill category (267 defect-free
 training images and 167 test images spanning seven defect types) at $224 times 224$
 resolution with 10% coreset sampling and $k = 1$ nearest neighbor on CPU. Pill
-consists of speckled Fisherman's Friend lozenges matching our planned live demo and
+consists of speckled Fisherman's Friend lozenges targeted by the camera demo and
 has the lowest published WideResNet-50 image AUROC among all 15 MVTec categories
 at 96.67%.
 
@@ -298,20 +299,71 @@ Compared with full-image input, PatchCore fusion raises recall for pill type
 from 71.00% to 95.33% and for contamination from 22.22% to 40.11%.
 Recall for combined defects falls from 32.57% to 23.21%.
 
-== RBF SVM Demo Classifier (TODO)
+== Five-shot classifier for the demo
 
-Document the separate five-shot RBF SVM experiment for the demo.
+We evaluated a separate classifier for the web demo using the same frozen CLIP
+ViT-B/32 encoder. The two-view SVMs concatenate the normalized full-image and
+PatchCore-crop embeddings with equal weight. The selected classifier uses a
+radial basis function (RBF) kernel with $C = 4$ and scale-based gamma.
+
+Across 100 seeded splits, we reserved five labeled images per class (35 total)
+and evaluated the same remaining 106 defective images for all methods within
+each split. The three-shot reference used the first three of those five support
+images per class.
+
+#figure(
+  ieeetable(
+    columns: (1.2fr, 1.8fr, 0.75fr, 0.8fr),
+    align: (left, left, right, right),
+    header: ([Classifier], [CLIP input], [Top-1 accuracy], [Macro recall]),
+    [3-shot prototype], [Full image + PatchCore crop], [36.66%], [42.71%],
+    [5-shot prototype], [Full image + PatchCore crop], [39.40%], [46.09%],
+    [5-shot linear SVM], [Full image], [35.57%], [38.88%],
+    [5-shot linear SVM], [Full image + PatchCore crop], [36.06%], [43.24%],
+    [5-shot RBF SVM], [Full image], [37.50%], [44.17%],
+    [*5-shot RBF SVM*], [*Full image + PatchCore crop*], [*42.29%*], [*48.61%*],
+  ),
+  caption: [Mean still-image classification results across 100 splits with
+  matched queries. The strongest variant was selected for the demo.],
+) <tab-demo-classifier>
+
+With the five-shot RBF SVM held fixed, adding the PatchCore crop increased
+top-1 accuracy by 4.79 percentage points and macro recall by 4.44 points. The
+two-view version had higher top-1 accuracy in 77 of 100 splits.
 
 // =============================================================================
-// Section 4: Live Camera Demo (TODO)
+// Section 4: Live Camera Demo
 // =============================================================================
-= Live Camera Inspection Demo (TODO)
+#pagebreak(weak: true)
+= Live Camera Inspection Demo
 
-To demonstrate real-time inspection on physical samples matching the MVTec AD pill
-category, we will test commercial Fisherman's Friend lozenges through a live camera
-interface displaying an anomaly decision, heatmap overlay, and predicted defect
-label. To avoid false positives caused by lighting and background differences from
-studio MVTec images, we plan to stage lozenges on matte black paper, capture 20 to
-30 defect-free samples under room lighting to calibrate a dedicated PatchCore memory
-bank in seconds, and validate detection live using 3 to 4 physically damaged
-lozenges with cracks, scratches, and surface stains.
+== Local workflow
+
+The web app runs at #link("http://127.0.0.1:8000")[127.0.0.1:8000]. The browser
+requests camera access and sends the center square of a video frame to the local
+Python server as a PNG. The operator can inspect a single frame or enable
+automatic inspection, which waits for the current result before scheduling the
+next frame.
+
+PatchCore with DINOv2 produces a heatmap overlay and compares the image anomaly
+score with the threshold shown in the browser. A score above the threshold
+yields a defect decision. When a valid region is available, CLIP encodes the full
+frame and the crop, and the five-shot RBF SVM predicts a defect type. The page
+shows the heatmap, decision, score, threshold, and available crop and class.
+Frame processing stays on the local computer.
+
+== Verification and limits
+
+We verified the browser workflow in Chrome with a simulated camera, including
+manual capture, automatic inspection, and heatmap display. The local inference
+endpoint also correctly returned a good decision for a normal MVTec image and
+a scratch label for a scratched MVTec image submitted as PNG. Classification
+scores in @tab-demo-classifier come from labeled defective still images.
+Detection and classification accuracy on physical webcam footage remain
+unmeasured.
+
+The initial threshold is 7.372, the maximum score among 13 normal MVTec
+calibration images. The page allows the operator to adjust it. A physical
+evaluation should calibrate on normal samples captured with fixed lighting
+and a matte dark background, then measure performance on separate samples
+captured under the same conditions.
