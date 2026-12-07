@@ -159,6 +159,20 @@ To test whether a crop adds information alongside the full image, add `--fuse-vi
 
 The script compares 3-shot and 5-shot class prototypes with linear and RBF SVMs on frozen CLIP features. Each split reserves the same five labeled images per class for all methods, including the three used by the 3-shot baseline. All accuracy scores come from the remaining images in each split.
 
+#### Run the still-image demo
+
+Run the PatchCore training, CLIP comparison, and demo classifier comparison above to prepare the saved model and the two CSVs. Then pass one or more image paths to the demo:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/demo_pill.py data/mvtec/pill/test/good/013.png data/mvtec/pill/test/scratch/001.png --device cpu
+```
+
+Set `$env:HF_HOME = Join-Path $PWD 'results/clip-cache'` first if the weights were downloaded to the project's experiment cache.
+
+The demo uses split 0 to fit a 5-shot RBF SVM on the saved support crops and full images. PatchCore scores each new image and runs CLIP classification only when the score exceeds the threshold and a crop is available. Results include a preview with the image, heatmap, and available crop, plus a `predictions.json` manifest under `results/still-image-demo`.
+
+The default demo threshold is the largest raw PatchCore score among the first half of the sorted normal images in the comparison CSV. These calibration images are recorded in the manifest. The threshold is specific to the saved PatchCore model and the MVTec image setup. Use `--threshold` with a threshold calibrated for your model and capture conditions when testing a different setup.
+
 ## Backbones
 
 | `--backbone` | Type | Default layers | Embed dim |

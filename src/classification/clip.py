@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from sklearn.metrics import recall_score
+from sklearn.svm import SVC
 import torch
 from torch.nn import functional as F
 
@@ -24,6 +25,15 @@ PILL_PROMPTS = {
 }
 BOX_COLUMNS = ("left", "top", "right", "bottom")
 PREDICTION_COLUMNS = ("image", "ground_truth", "status", "prediction", "clip_similarity", *BOX_COLUMNS)
+
+
+def fuse_clip_views(full: np.ndarray, crops: np.ndarray) -> np.ndarray:
+    """Concatenate normalized view embeddings with equal weight."""
+    return np.concatenate((full, crops), axis=1) / np.sqrt(2)
+
+
+def build_clip_rbf_svm() -> SVC:
+    return SVC(kernel="rbf", C=4, gamma="scale")
 
 
 def _center_crop_offset(resized: int, cropped: int) -> int:

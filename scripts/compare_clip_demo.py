@@ -7,7 +7,7 @@ import numpy as np
 from sklearn.svm import SVC
 
 from compare_clip_few_shot import extract_embeddings, load_comparison, prototype_scores, write_csv
-from src.classification.clip import ClipClassifier
+from src.classification.clip import ClipClassifier, build_clip_rbf_svm, fuse_clip_views
 from src.evaluation.utils import resolve_device
 
 
@@ -16,12 +16,12 @@ def evaluate_demo_classifiers(full, crops, labels, names, repeats, seed):
     class_members = [np.flatnonzero(labels == label) for label in classes]
     if any(len(members) <= 5 for members in class_members):
         raise ValueError("At least six images per class are needed for a 5-shot comparison.")
-    fused = np.concatenate((full, crops), axis=1) / np.sqrt(2)
+    fused = fuse_clip_views(full, crops)
     svm_configs = [
         ("linear_svm_5shot_full", full, SVC(kernel="linear", C=1)),
         ("linear_svm_5shot_full_plus_crop", fused, SVC(kernel="linear", C=1)),
-        ("rbf_svm_5shot_full", full, SVC(kernel="rbf", C=4, gamma="scale")),
-        ("rbf_svm_5shot_full_plus_crop", fused, SVC(kernel="rbf", C=4, gamma="scale")),
+        ("rbf_svm_5shot_full", full, build_clip_rbf_svm()),
+        ("rbf_svm_5shot_full_plus_crop", fused, build_clip_rbf_svm()),
     ]
     metrics = []
     splits = []
