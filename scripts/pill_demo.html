@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pill inspection</title>
+  <style>
+    :root { font-family: "Segoe UI", system-ui, sans-serif; color: #13282d; background: #eff4f3; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1110px; margin: auto; padding: 38px 25px; }
+    h1, h2, p, figure { margin: 0; }
+    h1 { font-size: clamp(2rem, 5vw, 3.2rem); letter-spacing: -.055em; line-height: 1; }
+    h2 { font-size: 1rem; margin-bottom: 12px; }
+    header p { margin: 12px 0 22px; color: #476064; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .panel { padding: 16px; border: 1px solid #cbd9d7; border-radius: 15px; background: #fff; min-width: 0; }
+    .screen { aspect-ratio: 1; position: relative; border-radius: 10px; overflow: hidden; background: #162528; color: #dce9e8; display: grid; place-items: center; }
+    .screen p { padding: 16px; text-align: center; }
+    .screen video, .screen img { width: 100%; height: 100%; position: absolute; inset: 0; object-fit: cover; }
+    [hidden] { display: none !important; }
+    .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 40px; margin-top: 14px; }
+    button { font: inherit; font-weight: 650; border: 1px solid #bdd0ce; background: #f6f9f8; color: #153634; border-radius: 8px; min-height: 38px; padding: 6px 12px; cursor: pointer; }
+    button.primary { background: #076b62; color: white; border-color: #076b62; }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 3px solid #168a79; outline-offset: 3px; }
+    label { font-size: .9rem; }
+    input { accent-color: #076b62; }
+    input[type="number"] { width: 105px; padding: 7px; border: 1px solid #bdd0ce; border-radius: 7px; font: inherit; }
+    .result { margin-top: 16px; display: flex; gap: 16px; justify-content: space-between; align-items: center; }
+    .result h2 { margin-bottom: 5px; }
+    .decision { font-size: 1.45rem; font-weight: 700; }
+    .decision[data-state="good"] { color: #076b62; }
+    .decision[data-state="defect"], .status[data-error="true"] { color: #a4371d; }
+    .readout, figcaption { font-size: .86rem; color: #456168; }
+    .readout { margin-top: 5px; font-variant-numeric: tabular-nums; }
+    figure { text-align: center; }
+    figure img { height: 84px; max-width: 135px; object-fit: contain; border-radius: 6px; }
+    .status { min-height: 1.3em; margin-top: 13px; color: #3a5559; }
+    @media (max-width: 620px) { main { padding: 22px 13px; } .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Pill inspection</h1>
+      <p>Center one pill on a matte dark background and inspect it with PatchCore and CLIP.</p>
+    </header>
+    <div class="grid">
+      <section class="panel" aria-labelledby="camera-heading">
+        <h2 id="camera-heading">Live camera</h2>
+        <div class="screen">
+          <p id="camera-empty">Start the camera to preview the frame.</p>
+          <video id="camera" autoplay playsinline muted hidden></video>
+        </div>
+        <div class="toolbar">
+          <button id="camera-button">Start camera</button>
+          <button class="primary" id="inspect" disabled>Inspect frame</button>
+          <label><input id="auto" type="checkbox" disabled> Auto inspect</label>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="heatmap-heading">
+        <h2 id="heatmap-heading">PatchCore heatmap</h2>
+        <div class="screen">
+          <p id="heatmap-empty">Inspect a frame to see its heatmap.</p>
+          <img id="heatmap" alt="PatchCore heatmap over the inspected frame" hidden>
+        </div>
+        <div class="toolbar">
+          <label for="threshold">Anomaly threshold</label>
+          <input id="threshold" type="number" min="0" step="any" inputmode="decimal">
+        </div>
+      </section>
+    </div>
+    <section class="panel result" aria-labelledby="result-heading">
+      <div>
+        <h2 id="result-heading">Inspection result</h2>
+        <p id="decision" class="decision" aria-live="polite">Waiting for a frame</p>
+        <p id="readout" class="readout"></p>
+      </div>
+      <figure id="crop-preview" hidden>
+        <img id="crop" alt="PatchCore crop used for defect classification">
+        <figcaption>Crop sent to CLIP</figcaption>
+      </figure>
+    </section>
+    <p class="status" id="status" role="status"></p>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id);
+    const camera = $("camera");
+    const cameraButton = $("camera-button");
+    const inspectButton = $("inspect");
+    const auto = $("auto");
+    const threshold = $("threshold");
+    const canvas = document.createElement("canvas");
+    let stream = null;
+    let busy = false;
+    let timer;
+
+    function status(message, error = false) {
+      $("status").textContent = message;
+      $("status").dataset.error = String(error);
+    }
+
+    function updateControls() {
+      inspectButton.disabled = !stream || busy;
+      auto.disabled = !stream;
+    }
+
+    function stopCamera() {
+      clearTimeout(timer);
+      auto.checked = false;
+      const previous = stream;
+      stream = null;
+      previous?.getTracks().forEach(track => track.stop());
+      camera.srcObject = null;
+      camera.hidden = true;
+      $("camera-empty").hidden = false;
+      cameraButton.textContent = "Start camera";
+      updateControls();
+    }
+
+    async function toggleCamera() {
+      if (stream) {
+        stopCamera();
+        status("Camera stopped.");
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        status("Open the demo on localhost in a browser that supports camera access.", true);
+        return;
+      }
+      cameraButton.disabled = true;
+      status("Allow camera access in your browser.");
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } },
+          audio: false,
+        });
+        for (const track of stream.getVideoTracks()) {
+          track.addEventListener("ended", () => {
+            stopCamera();
+            status("Camera disconnected.", true);
+          }, { once: true });
+        }
+        camera.srcObject = stream;
+        await camera.play();
+        $("camera-empty").hidden = true;
+        camera.hidden = false;
+        cameraButton.textContent = "Stop camera";
+        status("Camera ready.");
+      } catch (error) {
+        stopCamera();
+        const messages = { NotAllowedError: "Camera permission was denied. Allow it in browser settings.",
+          NotFoundError: "No camera was found." };
+        status(messages[error.name] || "Could not start the camera. Check whether another app is using it.", true);
+      } finally {
+        cameraButton.disabled = false;
+        updateControls();
+      }
+    }
+
+    function scheduleAuto(delay = 750) {
+      clearTimeout(timer);
+      if (auto.checked && stream) timer = setTimeout(inspect, delay);
+    }
+
+    async function inspect() {
+      if (!stream || busy) return;
+      if (!threshold.checkValidity()) {
+        status("Enter a non-negative anomaly threshold.", true);
+        auto.checked = false;
+        return;
+      }
+      const side = Math.min(camera.videoWidth, camera.videoHeight);
+      if (!side) {
+        status("Waiting for the camera frame.");
+        scheduleAuto();
+        return;
+      }
+      busy = true;
+      updateControls();
+      status("Inspecting frame...");
+      try {
+        canvas.width = canvas.height = Math.min(960, side);
+        canvas.getContext("2d").drawImage(
+          camera, (camera.videoWidth - side) / 2, (camera.videoHeight - side) / 2, side, side,
+          0, 0, canvas.width, canvas.height
+        );
+        const frame = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+        if (!frame) throw new Error("Could not capture the camera frame.");
+        const headers = { "Content-Type": "image/png" };
+        if (threshold.value !== "") headers["X-Anomaly-Threshold"] = threshold.value;
+        const response = await fetch("/api/predict", { method: "POST", headers, body: frame });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        $("heatmap").src = result.heatmap;
+        $("heatmap").hidden = false;
+        $("heatmap-empty").hidden = true;
+        $("crop-preview").hidden = !result.crop;
+        if (result.crop) $("crop").src = result.crop;
+        const label = result.defect_type?.replaceAll("_", " ") || "no type available";
+        $("decision").dataset.state = result.decision;
+        $("decision").textContent = result.decision === "defect" ? "Defect · " + label : "Good";
+        $("readout").textContent =
+          "Score " + result.patchcore_score.toFixed(3) + " · Threshold " + result.threshold.toFixed(3)
+          + " · " + result.elapsed_ms + " ms";
+        status("");
+      } catch (error) {
+        auto.checked = false;
+        status(error.message || "Could not inspect the frame.", true);
+      } finally {
+        busy = false;
+        updateControls();
+        scheduleAuto();
+      }
+    }
+
+    cameraButton.addEventListener("click", toggleCamera);
+    inspectButton.addEventListener("click", inspect);
+    auto.addEventListener("change", () => scheduleAuto(0));
+    window.addEventListener("pagehide", stopCamera);
+    fetch("/api/config")
+      .then(response => {
+        if (!response.ok) throw new Error("Could not load the initial threshold.");
+        return response.json();
+      })
+      .then(config => { if (threshold.value === "") threshold.value = config.threshold; })
+      .catch(error => status(error.message, true));
+  </script>
+</body>
+</html>

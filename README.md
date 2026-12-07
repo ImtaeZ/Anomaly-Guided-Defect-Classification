@@ -173,6 +173,19 @@ The demo uses split 0 to fit a 5-shot RBF SVM on the saved support crops and ful
 
 The default demo threshold is the largest raw PatchCore score among the first half of the sorted normal images in the comparison CSV. These calibration images are recorded in the manifest. The threshold is specific to the saved PatchCore model and the MVTec image setup. Use `--threshold` with a threshold calibrated for your model and capture conditions when testing a different setup.
 
+#### Run the webcam demo on localhost
+
+Use the same model and CSV files as the still-image demo. From the project directory:
+
+```powershell
+$env:HF_HOME = Join-Path $PWD 'results/clip-cache'
+.\.venv\Scripts\python.exe scripts/demo_web.py --device cpu
+```
+
+Wait for `Camera demo ready`, then open [the webcam demo](http://127.0.0.1:8000) in a browser. Select **Start camera** and allow camera access. Center one pill in the preview and select **Inspect frame** or enable **Auto inspect**. The page displays the latest PatchCore heatmap, score, and decision. For a detected defect with a valid crop, it also shows the crop and the predicted class from CLIP + RBF SVM. Frames stay on the local machine.
+
+Start with a matte dark background and stable lighting. The threshold starts at the MVTec demo value. You can enter a camera-calibrated threshold in the page without restarting the server. Stop the camera from the page and press Ctrl+C in the terminal to shut down the server.
+
 ## Backbones
 
 | `--backbone` | Type | Default layers | Embed dim |
