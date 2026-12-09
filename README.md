@@ -22,7 +22,9 @@ Anomaly-Guided-Defect-Classification/
 │   └── runner.py          # training and evaluation workflow
 ├── scripts/
 │   ├── train_patchcore.py     # build memory bank + score test set
-│   └── evaluate_patchcore.py  # score test set using a saved model
+│   ├── evaluate_patchcore.py  # score test set using a saved model
+│   └── export_demo.py         # export ONNX models, FAISS index & SVM -> deploy/
+├── deploy/                    # self-contained FastAPI + ONNX Docker Space (HF Spaces)
 ├── tests/                 # offline pytest suite
 ├── docs/                  # project guide (Typst + TikZ diagrams)
 ├── data/baselines/        # original PatchCore paper CSV results
@@ -173,18 +175,22 @@ The demo uses split 0 to fit a 5-shot RBF SVM on the saved support crops and ful
 
 The default demo threshold is the largest raw PatchCore score among the first half of the sorted normal images in the comparison CSV. These calibration images are recorded in the manifest. The threshold is specific to the saved PatchCore model and the MVTec image setup. Use `--threshold` with a threshold calibrated for your model and capture conditions when testing a different setup.
 
-#### Run the webcam demo on localhost
+#### Run the ONNX web demo (FastAPI + Docker / Hugging Face Spaces)
 
-Use the same model and CSV files as the still-image demo. From the project directory:
+Export the `dinov2_pill` PatchCore backbone and OpenCLIP visual encoder to ONNX, pre-fit the 5-shot RBF SVM, and bundle sample preset images into `deploy/`:
 
-```powershell
-$env:HF_HOME = Join-Path $PWD 'results/clip-cache'
-.\.venv\Scripts\python.exe scripts/demo_web.py --device cpu
+```bash
+python scripts/export_demo.py
 ```
 
-Wait for `Camera demo ready`, then open [the webcam demo](http://127.0.0.1:8000) in a browser. Select **Start camera** and allow camera access. Center one pill in the preview and select **Inspect frame** or enable **Auto inspect**. The page displays the latest PatchCore heatmap, score, and decision. For a detected defect with a valid crop, it also shows the crop and the predicted class from CLIP + RBF SVM. Frames stay on the local machine.
+Then run the FastAPI server locally or via Docker (see [deploy/README.md](deploy/README.md) for Hugging Face Spaces instructions):
 
-Start with a matte dark background and stable lighting. The threshold starts at the MVTec demo value. You can enter a camera-calibrated threshold in the page without restarting the server. Stop the camera from the page and press Ctrl+C in the terminal to shut down the server.
+```bash
+cd deploy
+uvicorn app.main:app --host 0.0.0.0 --port 7860
+```
+
+Open `http://127.0.0.1:7860` in a browser. The UI supports live camera inspection (with rear-camera preference on phones), photo upload, and one-click sample pill presets.
 
 ## Backbones
 

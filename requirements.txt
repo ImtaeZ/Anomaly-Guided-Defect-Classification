@@ -1,6 +1,8 @@
 faiss-cpu
 matplotlib>=3.5.0
 numpy>=1.21.0
+onnx>=1.16.0
+onnxscript>=0.1.0
 open_clip_torch>=4,<5
 pillow>=8.4.0
 scikit-learn>=1.0.1

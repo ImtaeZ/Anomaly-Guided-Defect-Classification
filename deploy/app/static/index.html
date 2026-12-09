@@ -3,26 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pill inspection</title>
+  <title>Pill Defect Inspection</title>
   <style>
     :root { font-family: "Segoe UI", system-ui, sans-serif; color: #13282d; background: #eff4f3; }
     * { box-sizing: border-box; }
     body { margin: 0; }
-    main { max-width: 1110px; margin: auto; padding: 38px 25px; }
+    main { max-width: 1110px; margin: auto; padding: 32px 22px; }
     h1, h2, p, figure { margin: 0; }
-    h1 { font-size: clamp(2rem, 5vw, 3.2rem); letter-spacing: -.055em; line-height: 1; }
+    h1 { font-size: clamp(1.9rem, 5vw, 3rem); letter-spacing: -.05em; line-height: 1.05; }
     h2 { font-size: 1rem; margin-bottom: 12px; }
-    header p { margin: 12px 0 22px; color: #476064; }
+    header p { margin: 10px 0 20px; color: #476064; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
     .panel { padding: 16px; border: 1px solid #cbd9d7; border-radius: 15px; background: #fff; min-width: 0; }
     .screen { aspect-ratio: 1; position: relative; border-radius: 10px; overflow: hidden; background: #162528; color: #dce9e8; display: grid; place-items: center; }
     .screen p { padding: 16px; text-align: center; }
     .screen video, .screen img { width: 100%; height: 100%; position: absolute; inset: 0; object-fit: cover; }
     [hidden] { display: none !important; }
-    .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 40px; margin-top: 14px; }
-    button { font: inherit; font-weight: 650; border: 1px solid #bdd0ce; background: #f6f9f8; color: #153634; border-radius: 8px; min-height: 38px; padding: 6px 12px; cursor: pointer; }
+    .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 40px; margin-top: 14px; }
+    button, .upload-btn {
+      font: inherit; font-weight: 600; font-size: .92rem;
+      border: 1px solid #bdd0ce; background: #f6f9f8; color: #153634;
+      border-radius: 8px; min-height: 38px; padding: 6px 12px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
     button.primary { background: #076b62; color: white; border-color: #076b62; }
     button:disabled { opacity: .5; cursor: default; }
+    .presets { margin-top: 12px; padding-top: 12px; border-top: 1px solid #e5eeec; }
+    .presets-label { font-size: .84rem; color: #476064; margin-bottom: 8px; display: block; }
+    .preset-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .preset-btn { min-height: 32px; padding: 4px 10px; font-size: .84rem; font-weight: 550; }
     :focus-visible { outline: 3px solid #168a79; outline-offset: 3px; }
     label { font-size: .9rem; }
     input { accent-color: #076b62; }
@@ -37,32 +46,39 @@
     figure { text-align: center; }
     figure img { height: 84px; max-width: 135px; object-fit: contain; border-radius: 6px; }
     .status { min-height: 1.3em; margin-top: 13px; color: #3a5559; }
-    @media (max-width: 620px) { main { padding: 22px 13px; } .grid { grid-template-columns: 1fr; } }
+    @media (max-width: 680px) { main { padding: 20px 12px; } .grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <h1>Pill inspection</h1>
-      <p>Center one pill on a matte dark background and inspect it with PatchCore and CLIP.</p>
+      <h1>Pill defect inspection</h1>
+      <p>Use your camera, upload a photo, or try a sample preset. Powered by PatchCore + CLIP (ONNX Runtime).</p>
     </header>
     <div class="grid">
-      <section class="panel" aria-labelledby="camera-heading">
-        <h2 id="camera-heading">Live camera</h2>
+      <section class="panel" aria-labelledby="input-heading">
+        <h2 id="input-heading">Input frame</h2>
         <div class="screen">
-          <p id="camera-empty">Start the camera to preview the frame.</p>
+          <p id="camera-empty">Start the camera, upload a photo, or pick a sample below.</p>
           <video id="camera" autoplay playsinline muted hidden></video>
+          <img id="still-preview" alt="Selected pill image" hidden>
         </div>
         <div class="toolbar">
           <button id="camera-button">Start camera</button>
           <button class="primary" id="inspect" disabled>Inspect frame</button>
-          <label><input id="auto" type="checkbox" disabled> Auto inspect</label>
+          <label class="upload-btn" for="file-input">Upload photo</label>
+          <input id="file-input" type="file" accept="image/*" hidden>
+          <label><input id="auto" type="checkbox" disabled> Auto</label>
+        </div>
+        <div class="presets" id="presets-box" hidden>
+          <span class="presets-label">Quick sample presets (fallback):</span>
+          <div class="preset-list" id="preset-list"></div>
         </div>
       </section>
       <section class="panel" aria-labelledby="heatmap-heading">
         <h2 id="heatmap-heading">PatchCore heatmap</h2>
         <div class="screen">
-          <p id="heatmap-empty">Inspect a frame to see its heatmap.</p>
+          <p id="heatmap-empty">Inspect a frame to see its anomaly heatmap.</p>
           <img id="heatmap" alt="PatchCore heatmap over the inspected frame" hidden>
         </div>
         <div class="toolbar">
@@ -74,7 +90,7 @@
     <section class="panel result" aria-labelledby="result-heading">
       <div>
         <h2 id="result-heading">Inspection result</h2>
-        <p id="decision" class="decision" aria-live="polite">Waiting for a frame</p>
+        <p id="decision" class="decision" aria-live="polite">Waiting for an image</p>
         <p id="readout" class="readout"></p>
       </div>
       <figure id="crop-preview" hidden>
@@ -87,8 +103,10 @@
   <script>
     const $ = id => document.getElementById(id);
     const camera = $("camera");
+    const stillPreview = $("still-preview");
     const cameraButton = $("camera-button");
     const inspectButton = $("inspect");
+    const fileInput = $("file-input");
     const auto = $("auto");
     const threshold = $("threshold");
     const canvas = document.createElement("canvas");
@@ -106,7 +124,14 @@
       auto.disabled = !stream;
     }
 
-    function stopCamera() {
+    function showStill(url) {
+      stillPreview.src = url;
+      stillPreview.hidden = false;
+      camera.hidden = true;
+      $("camera-empty").hidden = true;
+    }
+
+    function stopCamera(keepStill = false) {
       clearTimeout(timer);
       auto.checked = false;
       const previous = stream;
@@ -114,19 +139,22 @@
       previous?.getTracks().forEach(track => track.stop());
       camera.srcObject = null;
       camera.hidden = true;
-      $("camera-empty").hidden = false;
+      if (!keepStill) {
+        stillPreview.hidden = true;
+        $("camera-empty").hidden = false;
+      }
       cameraButton.textContent = "Start camera";
       updateControls();
     }
 
     async function toggleCamera() {
       if (stream) {
-        stopCamera();
+        stopCamera(false);
         status("Camera stopped.");
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia) {
-        status("Open the demo on localhost in a browser that supports camera access.", true);
+        status("Camera API unavailable here. Use Upload photo or a sample preset.", true);
         return;
       }
       cameraButton.disabled = true;
@@ -138,10 +166,11 @@
         });
         for (const track of stream.getVideoTracks()) {
           track.addEventListener("ended", () => {
-            stopCamera();
+            stopCamera(false);
             status("Camera disconnected.", true);
           }, { once: true });
         }
+        stillPreview.hidden = true;
         camera.srcObject = stream;
         await camera.play();
         $("camera-empty").hidden = true;
@@ -149,10 +178,12 @@
         cameraButton.textContent = "Stop camera";
         status("Camera ready.");
       } catch (error) {
-        stopCamera();
-        const messages = { NotAllowedError: "Camera permission was denied. Allow it in browser settings.",
-          NotFoundError: "No camera was found." };
-        status(messages[error.name] || "Could not start the camera. Check whether another app is using it.", true);
+        stopCamera(false);
+        const messages = {
+          NotAllowedError: "Camera permission denied. Use Upload photo or a sample preset.",
+          NotFoundError: "No camera found. Use Upload photo or a sample preset.",
+        };
+        status(messages[error.name] || "Could not start the camera. Use Upload photo instead.", true);
       } finally {
         cameraButton.disabled = false;
         updateControls();
@@ -161,38 +192,24 @@
 
     function scheduleAuto(delay = 750) {
       clearTimeout(timer);
-      if (auto.checked && stream) timer = setTimeout(inspect, delay);
+      if (auto.checked && stream) timer = setTimeout(inspectCameraFrame, delay);
     }
 
-    async function inspect() {
-      if (!stream || busy) return;
+    async function sendImageBlob(blob, contentType = "image/png") {
       if (!threshold.checkValidity()) {
         status("Enter a non-negative anomaly threshold.", true);
         auto.checked = false;
         return;
       }
-      const side = Math.min(camera.videoWidth, camera.videoHeight);
-      if (!side) {
-        status("Waiting for the camera frame.");
-        scheduleAuto();
-        return;
-      }
       busy = true;
       updateControls();
-      status("Inspecting frame...");
+      status("Inspecting...");
       try {
-        canvas.width = canvas.height = Math.min(960, side);
-        canvas.getContext("2d").drawImage(
-          camera, (camera.videoWidth - side) / 2, (camera.videoHeight - side) / 2, side, side,
-          0, 0, canvas.width, canvas.height
-        );
-        const frame = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
-        if (!frame) throw new Error("Could not capture the camera frame.");
-        const headers = { "Content-Type": "image/png" };
+        const headers = { "Content-Type": contentType };
         if (threshold.value !== "") headers["X-Anomaly-Threshold"] = threshold.value;
-        const response = await fetch("/api/predict", { method: "POST", headers, body: frame });
+        const response = await fetch("/api/predict", { method: "POST", headers, body: blob });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
+        if (!response.ok) throw new Error(result.detail || result.error || "Inspection failed.");
         $("heatmap").src = result.heatmap;
         $("heatmap").hidden = false;
         $("heatmap-empty").hidden = true;
@@ -207,7 +224,7 @@
         status("");
       } catch (error) {
         auto.checked = false;
-        status(error.message || "Could not inspect the frame.", true);
+        status(error.message || "Could not inspect the image.", true);
       } finally {
         busy = false;
         updateControls();
@@ -215,17 +232,82 @@
       }
     }
 
+    async function inspectCameraFrame() {
+      if (!stream || busy) return;
+      const side = Math.min(camera.videoWidth, camera.videoHeight);
+      if (!side) {
+        status("Waiting for the camera frame.");
+        scheduleAuto();
+        return;
+      }
+      canvas.width = canvas.height = Math.min(960, side);
+      canvas.getContext("2d").drawImage(
+        camera, (camera.videoWidth - side) / 2, (camera.videoHeight - side) / 2, side, side,
+        0, 0, canvas.width, canvas.height
+      );
+      const frame = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      if (!frame) {
+        status("Could not capture the camera frame.", true);
+        return;
+      }
+      await sendImageBlob(frame, "image/png");
+    }
+
+    async function handleFileUpload(event) {
+      const file = event.target.files?.[0];
+      if (!file || busy) return;
+      stopCamera(true);
+      const objectUrl = URL.createObjectURL(file);
+      showStill(objectUrl);
+      const type = file.type && ["image/png", "image/jpeg", "image/webp"].includes(file.type)
+        ? file.type
+        : "image/jpeg";
+      await sendImageBlob(file, type);
+      fileInput.value = "";
+    }
+
+    async function runPreset(preset) {
+      if (busy) return;
+      stopCamera(true);
+      showStill(preset.url);
+      status(`Loading preset "${preset.label}"...`);
+      try {
+        const res = await fetch(preset.url);
+        if (!res.ok) throw new Error("Could not load preset image.");
+        const blob = await res.blob();
+        await sendImageBlob(blob, blob.type || "image/jpeg");
+      } catch (error) {
+        status(error.message || "Preset failed.", true);
+      }
+    }
+
     cameraButton.addEventListener("click", toggleCamera);
-    inspectButton.addEventListener("click", inspect);
+    inspectButton.addEventListener("click", inspectCameraFrame);
+    fileInput.addEventListener("change", handleFileUpload);
     auto.addEventListener("change", () => scheduleAuto(0));
-    window.addEventListener("pagehide", stopCamera);
+    window.addEventListener("pagehide", () => stopCamera(false));
+
     fetch("/api/config")
-      .then(response => {
-        if (!response.ok) throw new Error("Could not load the initial threshold.");
-        return response.json();
+      .then(res => res.ok ? res.json() : Promise.reject(new Error("Could not load config.")))
+      .then(cfg => { if (threshold.value === "") threshold.value = cfg.threshold; })
+      .catch(err => status(err.message, true));
+
+    fetch("/api/presets")
+      .then(res => res.ok ? res.json() : { presets: [] })
+      .then(data => {
+        if (!data.presets?.length) return;
+        $("presets-box").hidden = false;
+        const list = $("preset-list");
+        for (const preset of data.presets) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "preset-btn";
+          btn.textContent = preset.label;
+          btn.addEventListener("click", () => runPreset(preset));
+          list.appendChild(btn);
+        }
       })
-      .then(config => { if (threshold.value === "") threshold.value = config.threshold; })
-      .catch(error => status(error.message, true));
+      .catch(() => {});
   </script>
 </body>
 </html>

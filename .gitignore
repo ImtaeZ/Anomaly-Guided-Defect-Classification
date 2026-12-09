@@ -26,6 +26,7 @@ results/
 eval_results/
 saved_models/
 *.faiss
+*.onnx
 *.pkl
 *.pth
 *.pt
