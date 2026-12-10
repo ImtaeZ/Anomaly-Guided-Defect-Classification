@@ -35,3 +35,7 @@ Production-style demo of the **PatchCore (DINOv2) + OpenCLIP** two-stage pill de
    git subtree push --prefix deploy <hf-space-remote> main
    ```
    *(Or initialize a git repo inside `deploy/`, run `git lfs install`, and push directly to your HF Space.)*
+
+## Dec-48's Google Cloud Run Deployment
+ - current workspace : `deploy/`
+ - gcloud run deploy pill --source . --region asia-southeast1 --cpu 4 --memory 4Gi --set-env-vars OMP_NUM_THREADS=4,ORT_INTRA_OP_THREADS=4 --min-instances 1 --max-instances 3 --allow-unauthenticated
