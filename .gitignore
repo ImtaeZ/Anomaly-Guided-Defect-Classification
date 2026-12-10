@@ -41,3 +41,6 @@ frontend/.next/
 .vscode/
 .idea/
 .DS_Store
+
+#Using UV
+uv.lock
