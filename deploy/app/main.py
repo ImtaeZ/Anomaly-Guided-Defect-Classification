@@ -40,8 +40,15 @@ async def lifespan(_app: FastAPI):
     inspector = None
 
 
+class FreshStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
 app = FastAPI(title="Pill Defect Inspection Demo", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/static", FreshStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 def _parse_threshold(raw: str | None) -> float | None:

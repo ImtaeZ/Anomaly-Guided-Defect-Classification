@@ -18,16 +18,27 @@
     .screen { aspect-ratio: 1; position: relative; border-radius: 10px; overflow: hidden; background: #162528; color: #dce9e8; display: grid; place-items: center; }
     .screen p { padding: 16px; text-align: center; }
     .screen video, .screen img { width: 100%; height: 100%; position: absolute; inset: 0; object-fit: cover; }
+    .screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .screen canvas:is([data-tool="crop"], [data-tool="sample"], [data-tool="pins"]) { cursor: crosshair; touch-action: none; }
+    .screen canvas:focus-visible { outline-offset: -4px; }
     [hidden] { display: none !important; }
     .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 40px; margin-top: 14px; }
-    button, .upload-btn {
+    button {
       font: inherit; font-weight: 600; font-size: .92rem;
       border: 1px solid #bdd0ce; background: #f6f9f8; color: #153634;
       border-radius: 8px; min-height: 38px; padding: 6px 12px; cursor: pointer;
       display: inline-flex; align-items: center; gap: 6px;
     }
     button.primary { background: #076b62; color: white; border-color: #076b62; }
+    button[aria-pressed="true"] { border-color: #076b62; background: #def1ed; }
     button:disabled { opacity: .5; cursor: default; }
+    .editor { border: 0; border-top: 1px solid #e5eeec; padding: 12px 0 0; margin: 12px 0 0; min-width: 0; }
+    .editor legend { padding: 0 8px 0 0; font-weight: 650; font-size: .9rem; }
+    .editor .toolbar { margin-top: 0; }
+    .editor-hint { margin-top: 8px; font-size: .84rem; color: #476064; }
+    .background-settings { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .background-settings input { flex: 1; min-width: 80px; }
+    .background-settings output { min-width: 2ch; font-variant-numeric: tabular-nums; }
     .presets { margin-top: 12px; padding-top: 12px; border-top: 1px solid #e5eeec; }
     .presets-label { font-size: .84rem; color: #476064; margin-bottom: 8px; display: block; }
     .preset-list { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -40,7 +51,7 @@
     .result h2 { margin-bottom: 5px; }
     .decision { font-size: 1.45rem; font-weight: 700; }
     .decision[data-state="good"] { color: #076b62; }
-    .decision[data-state="defect"], .status[data-error="true"] { color: #a4371d; }
+    .decision[data-state="defect"], .status[data-error="true"], .editor-hint[data-error="true"] { color: #a4371d; }
     .readout, figcaption { font-size: .86rem; color: #456168; }
     .readout { margin-top: 5px; font-variant-numeric: tabular-nums; }
     figure { text-align: center; }
@@ -53,7 +64,7 @@
   <main>
     <header>
       <h1>Pill defect inspection</h1>
-      <p>Use your camera, upload a photo, or try a sample preset. Powered by PatchCore + CLIP (ONNX Runtime).</p>
+      <p id="page-description">Use your camera, upload a photo, or try a sample preset. Powered by PatchCore + CLIP (ONNX Runtime).</p>
     </header>
     <div class="grid">
       <section class="panel" aria-labelledby="input-heading">
@@ -61,17 +72,43 @@
         <div class="screen">
           <p id="camera-empty">Start the camera, upload a photo, or pick a sample below.</p>
           <video id="camera" autoplay playsinline muted hidden></video>
-          <img id="still-preview" alt="Selected pill image" hidden>
+          <canvas id="edit-preview" width="768" height="768" tabindex="0"
+            aria-label="Photo editor preview" aria-describedby="editor-hint" hidden></canvas>
         </div>
         <div class="toolbar">
           <button id="camera-button">Start camera</button>
           <button class="primary" id="inspect" disabled>Inspect frame</button>
-          <label class="upload-btn" for="file-input">Upload photo</label>
+          <button id="freeze" hidden>Freeze to edit</button>
+          <button id="upload">Upload photo</button>
           <input id="file-input" type="file" accept="image/*" hidden>
           <label><input id="auto" type="checkbox" disabled> Auto</label>
         </div>
+        <fieldset class="editor" id="editor" hidden>
+          <legend>Edit image</legend>
+          <div class="toolbar">
+            <button id="edit-crop" aria-pressed="false">Crop</button>
+            <button id="edit-background" aria-pressed="false">Remove background</button>
+            <button id="edit-pins" aria-pressed="false">Pin cutout</button>
+            <button id="apply-crop" class="primary" hidden>Apply crop</button>
+            <button id="apply-pins" class="primary" hidden disabled>Keep selection</button>
+            <button id="undo-pin" hidden>Undo last pin</button>
+            <button id="sample-corner" hidden>Sample corner</button>
+            <button id="cancel-edit" hidden>Cancel</button>
+            <button id="remove-cutout" hidden>Remove cutout</button>
+            <button id="reset-edits">Reset edits</button>
+            <button id="download-edit">Download PNG</button>
+          </div>
+          <div class="background-settings" id="background-settings" hidden>
+            <label for="background-tolerance">Tolerance</label>
+            <input id="background-tolerance" type="range" min="0" max="120" value="28">
+            <output id="tolerance-value" for="background-tolerance">28</output>
+            <button id="restore-background">Restore background</button>
+          </div>
+          <p class="editor-hint" id="editor-hint" aria-live="polite"></p>
+          <p class="editor-hint" id="editor-progress" role="status" hidden></p>
+        </fieldset>
         <div class="presets" id="presets-box" hidden>
-          <span class="presets-label">Quick sample presets (fallback):</span>
+          <span class="presets-label">Sample images</span>
           <div class="preset-list" id="preset-list"></div>
         </div>
       </section>
@@ -83,7 +120,7 @@
         </div>
         <div class="toolbar">
           <label for="threshold">Anomaly threshold</label>
-          <input id="threshold" type="number" min="0" step="any" inputmode="decimal">
+          <input id="threshold" type="number" min="0" step="any" inputmode="decimal" disabled>
         </div>
       </section>
     </div>
@@ -101,37 +138,95 @@
     <p class="status" id="status" role="status"></p>
   </main>
   <script>
+    function reportUnexpectedError(error) {
+      console.error("[Pill UI] Unexpected error.", error);
+      const status = document.getElementById("status");
+      status.textContent = "Something went wrong. Open the browser console for details.";
+      status.dataset.error = "true";
+    }
+
+    window.addEventListener("error", event => {
+      if (event instanceof ErrorEvent) reportUnexpectedError(event.error || event.message);
+      else if (event.target instanceof HTMLScriptElement) reportUnexpectedError("Could not load the editor script.");
+    }, true);
+    window.addEventListener("unhandledrejection", event => reportUnexpectedError(event.reason));
+
+    document.addEventListener("click", event => {
+      const button = event.target instanceof Element && event.target.closest("button");
+      if (button) console.info("[Pill UI] Click:", button.id || button.textContent.trim());
+    }, true);
+    document.addEventListener("pointerdown", event => {
+      const button = event.target instanceof Element && event.target.closest("button:disabled");
+      if (button) console.warn("[Pill UI] Control unavailable:", button.id || button.textContent.trim());
+    }, true);
+  </script>
+  <script type="module">
+    import { createImageEditor } from "/static/image-editor.js";
+
     const $ = id => document.getElementById(id);
     const camera = $("camera");
-    const stillPreview = $("still-preview");
     const cameraButton = $("camera-button");
     const inspectButton = $("inspect");
+    const freezeButton = $("freeze");
+    const uploadButton = $("upload");
     const fileInput = $("file-input");
     const auto = $("auto");
     const threshold = $("threshold");
     const canvas = document.createElement("canvas");
+    const editor = createImageEditor({
+      preview: $("edit-preview"), toolbar: $("editor"), cropButton: $("edit-crop"),
+      backgroundButton: $("edit-background"), pinButton: $("edit-pins"), apply: $("apply-crop"),
+      applyPins: $("apply-pins"), undoPin: $("undo-pin"), cancel: $("cancel-edit"),
+      reset: $("reset-edits"), corner: $("sample-corner"), settings: $("background-settings"),
+      tolerance: $("background-tolerance"), toleranceValue: $("tolerance-value"),
+      restore: $("restore-background"), removeCutout: $("remove-cutout"), download: $("download-edit"),
+      hint: $("editor-hint"), progress: $("editor-progress"), onChange: clearResult,
+    });
     let stream = null;
     let busy = false;
     let timer;
+    let config;
 
     function status(message, error = false) {
       $("status").textContent = message;
       $("status").dataset.error = String(error);
+      if (error) console.error("[Pill UI]", message);
+    }
+
+    function canInspect() {
+      return Boolean(config && !config.ui_only);
     }
 
     function updateControls() {
-      inspectButton.disabled = !stream || busy;
-      auto.disabled = !stream;
+      inspectButton.disabled = !canInspect() || busy || (!stream && !editor.hasImage);
+      inspectButton.textContent = editor.hasImage ? "Inspect image" : "Inspect frame";
+      auto.disabled = !canInspect() || !stream;
+      threshold.disabled = !canInspect();
+      freezeButton.hidden = !stream;
+      freezeButton.disabled = busy;
+      cameraButton.disabled = busy;
+      uploadButton.disabled = busy;
+      $("editor").disabled = busy;
+      $("edit-preview").inert = busy;
+      for (const btn of $("preset-list").children) btn.disabled = busy;
     }
 
-    function showStill(url) {
-      stillPreview.src = url;
-      stillPreview.hidden = false;
-      camera.hidden = true;
+    function clearResult() {
+      $("heatmap").hidden = true;
+      $("heatmap-empty").hidden = false;
+      $("crop-preview").hidden = true;
+      $("decision").textContent = config?.ui_only ? "UI preview" : "Ready to inspect";
+      delete $("decision").dataset.state;
+      $("readout").textContent = "";
+    }
+
+    function showStill(image, width, height) {
+      editor.setImage(image, width, height);
       $("camera-empty").hidden = true;
+      stopCamera();
     }
 
-    function stopCamera(keepStill = false) {
+    function stopCamera() {
       clearTimeout(timer);
       auto.checked = false;
       const previous = stream;
@@ -139,17 +234,15 @@
       previous?.getTracks().forEach(track => track.stop());
       camera.srcObject = null;
       camera.hidden = true;
-      if (!keepStill) {
-        stillPreview.hidden = true;
-        $("camera-empty").hidden = false;
-      }
+      $("camera-empty").hidden = editor.hasImage;
       cameraButton.textContent = "Start camera";
       updateControls();
     }
 
     async function toggleCamera() {
+      if (busy) return;
       if (stream) {
-        stopCamera(false);
+        stopCamera();
         status("Camera stopped.");
         return;
       }
@@ -157,45 +250,52 @@
         status("Camera API unavailable here. Use Upload photo or a sample preset.", true);
         return;
       }
-      cameraButton.disabled = true;
+      busy = true;
+      updateControls();
       status("Allow camera access in your browser.");
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } },
           audio: false,
         });
+        const opened = stream;
         for (const track of stream.getVideoTracks()) {
           track.addEventListener("ended", () => {
-            stopCamera(false);
+            if (stream !== opened) return;
+            stopCamera();
             status("Camera disconnected.", true);
           }, { once: true });
         }
-        stillPreview.hidden = true;
         camera.srcObject = stream;
         await camera.play();
+        if (stream !== opened) return;
+        editor.clear();
+        clearResult();
         $("camera-empty").hidden = true;
         camera.hidden = false;
         cameraButton.textContent = "Stop camera";
         status("Camera ready.");
       } catch (error) {
-        stopCamera(false);
+        console.error("[Pill UI] Camera startup failed.", error);
+        stopCamera();
         const messages = {
           NotAllowedError: "Camera permission denied. Use Upload photo or a sample preset.",
           NotFoundError: "No camera found. Use Upload photo or a sample preset.",
         };
         status(messages[error.name] || "Could not start the camera. Use Upload photo instead.", true);
       } finally {
-        cameraButton.disabled = false;
+        busy = false;
         updateControls();
       }
     }
 
     function scheduleAuto(delay = 750) {
       clearTimeout(timer);
-      if (auto.checked && stream) timer = setTimeout(inspectCameraFrame, delay);
+      if (canInspect() && auto.checked && stream) timer = setTimeout(inspectCameraFrame, delay);
     }
 
-    async function sendImageBlob(blob, contentType = "image/png") {
+    async function inspectImage(makeBlob) {
+      if (busy || !canInspect()) return;
       if (!threshold.checkValidity()) {
         status("Enter a non-negative anomaly threshold.", true);
         auto.checked = false;
@@ -204,10 +304,15 @@
       busy = true;
       updateControls();
       status("Inspecting...");
+      console.info("[Pill UI] Inspection started.", { threshold: threshold.value || "default" });
       try {
-        const headers = { "Content-Type": contentType };
+        const blob = await makeBlob();
+        if (!blob) throw new Error("Could not prepare the image.");
+        const headers = { "Content-Type": blob.type };
         if (threshold.value !== "") headers["X-Anomaly-Threshold"] = threshold.value;
-        const response = await fetch("/api/predict", { method: "POST", headers, body: blob });
+        const response = await fetch("/api/predict", {
+          method: "POST", headers, body: blob, signal: AbortSignal.timeout(60000),
+        });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || result.error || "Inspection failed.");
         $("heatmap").src = result.heatmap;
@@ -222,9 +327,11 @@
           "Score " + result.patchcore_score.toFixed(3) + " · Threshold " + result.threshold.toFixed(3)
           + " · " + result.elapsed_ms + " ms";
         status("");
+        console.info("[Pill UI] Inspection finished.", { decision: result.decision, ms: result.elapsed_ms });
       } catch (error) {
+        console.error("[Pill UI] Inspection failed.", error);
         auto.checked = false;
-        status(error.message || "Could not inspect the image.", true);
+        status(error.name === "TimeoutError" ? "Inspection timed out." : error.message || "Could not inspect the image.", true);
       } finally {
         busy = false;
         updateControls();
@@ -232,7 +339,7 @@
       }
     }
 
-    async function inspectCameraFrame() {
+    function inspectCameraFrame() {
       if (!stream || busy) return;
       const side = Math.min(camera.videoWidth, camera.videoHeight);
       if (!side) {
@@ -245,55 +352,87 @@
         camera, (camera.videoWidth - side) / 2, (camera.videoHeight - side) / 2, side, side,
         0, 0, canvas.width, canvas.height
       );
-      const frame = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
-      if (!frame) {
-        status("Could not capture the camera frame.", true);
+      return inspectImage(() => new Promise(resolve => canvas.toBlob(resolve, "image/png")));
+    }
+
+    function freezeFrame() {
+      if (!stream || busy) return;
+      if (!camera.videoWidth || !camera.videoHeight) {
+        status("Waiting for the camera frame.");
         return;
       }
-      await sendImageBlob(frame, "image/png");
+      showStill(camera, camera.videoWidth, camera.videoHeight);
+      status("");
     }
 
-    async function handleFileUpload(event) {
-      const file = event.target.files?.[0];
-      if (!file || busy) return;
-      stopCamera(true);
-      const objectUrl = URL.createObjectURL(file);
-      showStill(objectUrl);
-      const type = file.type && ["image/png", "image/jpeg", "image/webp"].includes(file.type)
-        ? file.type
-        : "image/jpeg";
-      await sendImageBlob(file, type);
-      fileInput.value = "";
-    }
-
-    async function runPreset(preset) {
+    async function loadPhoto(url) {
       if (busy) return;
-      stopCamera(true);
-      showStill(preset.url);
-      status(`Loading preset "${preset.label}"...`);
+      busy = true;
+      updateControls();
+      status("Loading image...");
+      console.info("[Pill UI] Image load started.");
+      const started = performance.now();
       try {
-        const res = await fetch(preset.url);
-        if (!res.ok) throw new Error("Could not load preset image.");
-        const blob = await res.blob();
-        await sendImageBlob(blob, blob.type || "image/jpeg");
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        showStill(image, image.naturalWidth, image.naturalHeight);
+        status("");
+        console.info("[Pill UI] Image loaded.", {
+          width: image.naturalWidth, height: image.naturalHeight, ms: Math.round(performance.now() - started),
+        });
       } catch (error) {
-        status(error.message || "Preset failed.", true);
+        console.error("[Pill UI] Could not decode or display the image.", error);
+        status("Could not open this image.", true);
+      } finally {
+        busy = false;
+        updateControls();
+        scheduleAuto();
+      }
+    }
+
+    async function handleFileUpload() {
+      const file = fileInput.files?.[0];
+      fileInput.value = "";
+      if (!file || busy) return;
+      const url = URL.createObjectURL(file);
+      try {
+        await loadPhoto(url);
+      } finally {
+        URL.revokeObjectURL(url);
       }
     }
 
     cameraButton.addEventListener("click", toggleCamera);
-    inspectButton.addEventListener("click", inspectCameraFrame);
+    inspectButton.addEventListener("click", () => {
+      if (!editor.hasImage) return inspectCameraFrame();
+      if (editor.isEditing) return status("Apply or cancel the edit before inspecting.");
+      return inspectImage(() => editor.toBlob());
+    });
+    freezeButton.addEventListener("click", freezeFrame);
+    uploadButton.addEventListener("click", () => fileInput.click());
     fileInput.addEventListener("change", handleFileUpload);
     auto.addEventListener("change", () => scheduleAuto(0));
-    window.addEventListener("pagehide", () => stopCamera(false));
+    window.addEventListener("pagehide", stopCamera);
 
-    fetch("/api/config")
-      .then(res => res.ok ? res.json() : Promise.reject(new Error("Could not load config.")))
-      .then(cfg => { if (threshold.value === "") threshold.value = cfg.threshold; })
+    fetch("/api/config", { signal: AbortSignal.timeout(10000) })
+      .then(res => res.ok ? res.json() : Promise.reject(new Error("Could not load config (HTTP " + res.status + ").")))
+      .then(cfg => {
+        config = cfg;
+        if (config.ui_only) {
+          $("page-description").textContent = "UI preview. Use your camera, upload a photo, or edit a sample image.";
+          $("heatmap-empty").textContent = "Heatmaps are available when model inspection is enabled.";
+          clearResult();
+        } else if (threshold.value === "") {
+          threshold.value = config.threshold;
+        }
+        updateControls();
+        console.info("[Pill UI] Ready.", { mode: config.ui_only ? "ui-only" : "inspection" });
+      })
       .catch(err => status(err.message, true));
 
-    fetch("/api/presets")
-      .then(res => res.ok ? res.json() : { presets: [] })
+    fetch("/api/presets", { signal: AbortSignal.timeout(10000) })
+      .then(res => res.ok ? res.json() : Promise.reject(new Error("Could not load samples (HTTP " + res.status + ").")))
       .then(data => {
         if (!data.presets?.length) return;
         $("presets-box").hidden = false;
@@ -303,11 +442,12 @@
           btn.type = "button";
           btn.className = "preset-btn";
           btn.textContent = preset.label;
-          btn.addEventListener("click", () => runPreset(preset));
+          btn.addEventListener("click", () => loadPhoto(preset.url));
           list.appendChild(btn);
         }
+        updateControls();
       })
-      .catch(() => {});
+      .catch(error => console.error("[Pill UI] Sample images unavailable.", error));
   </script>
 </body>
 </html>
