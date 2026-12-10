@@ -299,7 +299,7 @@ export function createImageEditor(controls) {
     backgroundFailed = false;
     if (!crop) return;
     const activeCutout = tool === "pins" ? null : cutout;
-    region = (activeCutout && pinBounds(activeCutout, crop)) || crop;
+    region = crop;
     const { x, y, width, height } = region;
     edited.width = width;
     edited.height = height;
